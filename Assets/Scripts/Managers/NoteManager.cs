@@ -387,9 +387,16 @@ namespace MajdataViewX.Managers
                 // 去他妈的可读性
                 {
                     int activeTouchHolds = 0;
-                    for (int i = 0; i < touchHolds.Length; i++)
+                    // 暂停后 TouchHoldUpdateJob 走 SeeOnlyUpdate，note 的 isHolding 保留下来用于续播，
+                    // 但此时不能再上报按住数量：音频线程按 ActiveTouchHoldCount 的上升沿触发 touch-hold
+                    // 的无限延伸音效，暂停期间重新上报会让它在 AudioManager.ResetState 停掉后重新开始播放，
+                    // 并且恢复播放时不再有 0→1 的上升沿来重新触发。
+                    if (_timeProvider.IsStart)
                     {
-                        if (touchHolds[i].isHolding) activeTouchHolds++;
+                        for (int i = 0; i < touchHolds.Length; i++)
+                        {
+                            if (touchHolds[i].isHolding) activeTouchHolds++;
+                        }
                     }
                     _audioManager.ActiveTouchHoldCount = activeTouchHolds;
                 }
