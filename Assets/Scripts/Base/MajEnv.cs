@@ -22,6 +22,11 @@ namespace MajdataViewX.Base
 
         public static string GetPath(string relativePath) =>
             Path.Combine(MajBase, relativePath);
+
+        public static string StreamingAssetsRoot => Application.streamingAssetsPath;
+
+        public static string GetStreamingAssetPath(string relativePath) =>
+            Path.Combine(StreamingAssetsRoot, relativePath);
         
         public const string PlayheadShmName = "majdata_playhead";
         public static string RecordingDirectory => GetPath("Record");
