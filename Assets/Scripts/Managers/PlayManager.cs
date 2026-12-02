@@ -8,6 +8,7 @@ using MajdataViewX.Types.MajSetting;
 using MajdataViewX.Types.Protocol;
 using Cimai;
 using System;
+using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
@@ -98,6 +99,9 @@ namespace MajdataViewX.Managers
             {
                 await UniTask.SwitchToMainThread();
 
+                // 换曲时先清掉上一首的 PV 偏移，等下一次 Parse 再从 command 读取。
+                _bgManager.PvOffset = 0f;
+
                 //audio
                 _audioManager.LoadTrack(audioPath);
 
@@ -175,6 +179,9 @@ namespace MajdataViewX.Managers
             var previousState = State;
             State = ViewStatus.Busy;
 
+            var pvOffset = ReadPvOffset(chartText);
+            _bgManager.PvOffset = pvOffset;
+
             var source = Encoding.UTF8.GetBytes(chartText ?? string.Empty);
             SimaiChart chart;
             unsafe
@@ -205,6 +212,49 @@ namespace MajdataViewX.Managers
 
             State = previousState;
             return true;
+        }
+
+        /// <summary>读取 content 里的 &amp;pv_offset command；Cimai 会忽略 command 行。</summary>
+        private static float ReadPvOffset(string? content)
+        {
+            if (string.IsNullOrEmpty(content) || content.IndexOf('&') < 0)
+            {
+                return 0f;
+            }
+
+            foreach (var line in content.Split('\n'))
+            {
+                var trimmed = line.Trim();
+                if (trimmed.Length == 0 || trimmed[0] != '&')
+                {
+                    continue;
+                }
+
+                var body = trimmed.Substring(1);
+                var separator = body.IndexOf('=');
+                if (separator <= 0)
+                {
+                    continue;
+                }
+
+                var key = body.Substring(0, separator).Trim();
+                if (!key.Equals("pv_offset", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                var value = body.Substring(separator + 1).Trim();
+                if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
+                    !float.IsNaN(parsed) && !float.IsInfinity(parsed))
+                {
+                    return parsed;
+                }
+
+                Debug.LogWarning($"[PvOffset] Invalid pv_offset command: '{value}'");
+                return 0f;
+            }
+
+            return 0f;
         }
 
         public async UniTask<bool> PlayAsync(PlaybackMode playmode, double startAt, float speed)
@@ -339,6 +389,7 @@ namespace MajdataViewX.Managers
                 _chart?.Dispose();
                 _chart = null;
                 _currentOffset = 0;
+                _bgManager.PvOffset = 0f;
 
                 _objectCounter.ResetLoaded();
 

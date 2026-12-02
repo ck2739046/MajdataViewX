@@ -3,6 +3,7 @@
 
 using MajdataViewX.Utils;
 using System;
+using System.Threading;
 using Cysharp.Threading.Tasks;
 using MajdataPlay.FFmpeg;
 using UnityEngine;
@@ -49,6 +50,21 @@ namespace MajdataViewX.Managers
         private FFmpegVideoPlayer _videoPlayer = null!;
         private Func<double> _videoClock = null!;
         public bool FullScreenBg { get; set; }
+
+        private float _pvOffset;
+        private bool _waitingForPvOffset;
+        private int _presentationVersion;
+
+        /// <summary>PV 相对音频的偏移（秒）；正值让视频延后。</summary>
+        public float PvOffset
+        {
+            get => Volatile.Read(ref _pvOffset);
+            set
+            {
+                var normalized = float.IsNaN(value) || float.IsInfinity(value) ? 0f : value;
+                Volatile.Write(ref _pvOffset, normalized);
+            }
+        }
         private const float FULLSCREEN_SCALE_X = 1.777f;
         private const int VIDEO_LOAD_TIMEOUT_SECONDS = 15;
         /// <summary>Invalidates pending video loads so a newer background, or none, owns the display.</summary>
@@ -78,10 +94,12 @@ namespace MajdataViewX.Managers
             _videoPlayer = GetComponent<FFmpegVideoPlayer>();
             _videoPlayer.TextureChanged += OnVideoTextureChanged;
             _videoPlayer.ErrorReceived += OnVideoError;
-            _videoClock = () => _timeProvider.AudioTime;
+            _videoClock = GetPvTime;
 
             ShowCover();
         }
+
+        private double GetPvTime() => Math.Max(0d, _timeProvider.AudioTime - PvOffset);
 
         /// <summary>视频时钟：主线程每帧更新的 AudioTime，解码线程读它不会碰 Unity API。</summary>
 
@@ -92,12 +110,29 @@ namespace MajdataViewX.Managers
             var offline = Time.captureFramerate != 0;
             _videoPlayer.MediaClock = offline ? _videoClock : null;
 
-            if (!_timeProvider.IsStart || _timeProvider.AudioTime < 0)
+            if (!_timeProvider.IsStart)
             {
                 return;
             }
 
-            var delta = (float)_videoPlayer.TimeSeconds - _timeProvider.AudioTime;
+            if (_waitingForPvOffset)
+            {
+                if (_timeProvider.AudioTime <= PvOffset)
+                {
+                    return;
+                }
+
+                _waitingForPvOffset = false;
+                StartWaitingVideoAsync(_presentationVersion).Forget();
+                return;
+            }
+
+            if (_timeProvider.AudioTime < 0)
+            {
+                return;
+            }
+
+            var delta = (float)(_videoPlayer.TimeSeconds - GetPvTime());
             // 录制时位置已由游戏时间推进，基准倍率是 1；闭环保留，用来吸收素材偏移与解码滞后。
             var speed = offline ? 1f : _timeProvider.CurrentSpeed;
             SetPlaybackRate(delta switch
@@ -153,6 +188,8 @@ namespace MajdataViewX.Managers
 
         private void ShowCoverRenderer()
         {
+            ++_presentationVersion;
+            _waitingForPvOffset = false;
             ++_videoLoadVersion;
             
             coverRenderer.enabled = true;
@@ -185,6 +222,8 @@ namespace MajdataViewX.Managers
 
         public void LoadVideo(string path)
         {
+            ++_presentationVersion;
+            _waitingForPvOffset = false;
             var loadVersion = _videoLoadVersion;
             LoadVideoAsync(path, loadVersion).Forget();
         }
@@ -249,12 +288,13 @@ namespace MajdataViewX.Managers
             }
 
             var loadVersion = _videoLoadVersion;
-            ShowVideoAsync(loadVersion).Forget();
+            ShowVideoAsync(loadVersion, _presentationVersion).Forget();
         }
 
-        /// <summary>Waits for the chart clock and the prepared frame, then starts playback.</summary>
+        /// <summary>Waits for the chart clock, then starts playback at the offset-adjusted position.</summary>
         /// <param name="loadVersion">The load generation captured when the video was shown.</param>
-        private async UniTaskVoid ShowVideoAsync(int loadVersion)
+        /// <param name="presentationVersion">The show generation; stale awaits must not touch the player.</param>
+        private async UniTaskVoid ShowVideoAsync(int loadVersion, int presentationVersion)
         {
             try
             {
@@ -264,27 +304,81 @@ namespace MajdataViewX.Managers
                     await _videoPlayer.PrepareAsync();
                 }
 
-                var token = this.GetCancellationTokenOnDestroy();
-                // AudioTime 在播放开始前是从共享内存读到的上一次播放的位置，不能拿它当本次起点去 seek；
-                // 必须等到本次播放真正开始（IsStart）并且已经进入曲子时间。
-                while (!_timeProvider.IsStart || _timeProvider.AudioTime <= 0)
-                {
-                    await UniTask.WaitForEndOfFrame(token);
-                }
-
                 // A failed load or a newer background owns the display now.
-                if (loadVersion != _videoLoadVersion || !_videoPlayer.IsPrepared)
+                if (loadVersion != _videoLoadVersion ||
+                    presentationVersion != _presentationVersion ||
+                    !_videoPlayer.IsPrepared)
                 {
                     return;
                 }
 
                 ShowVideoRenderer();
-                await _videoPlayer.SeekAsync(_timeProvider.AudioTime);
+
+                var token = this.GetCancellationTokenOnDestroy();
+                // AudioTime 在播放开始前是从共享内存读到的上一次播放的位置，不能拿它当本次起点去 seek；
+                // 必须等到本次播放真正开始（IsStart）。
+                while (!_timeProvider.IsStart)
+                {
+                    await UniTask.WaitForEndOfFrame(token);
+                    if (loadVersion != _videoLoadVersion ||
+                        presentationVersion != _presentationVersion)
+                    {
+                        return;
+                    }
+                }
+
+                if (_timeProvider.AudioTime <= PvOffset)
+                {
+                    // 正 offset 还没到：停在第 0 帧，交给 Update 在越过 offset 后启动。
+                    _waitingForPvOffset = true;
+                    _videoPlayer.Pause();
+                    await _videoPlayer.SeekAsync(0);
+                    return;
+                }
+
+                await _videoPlayer.SeekAsync(GetPvTime());
+                if (loadVersion != _videoLoadVersion ||
+                    presentationVersion != _presentationVersion ||
+                    !_timeProvider.IsStart)
+                {
+                    return;
+                }
+
                 _videoPlayer.Play();
             }
             catch (OperationCanceledException)
             {
                 // The scene was left before the chart clock or the seek finished.
+            }
+            catch (Exception e)
+            {
+                Debug.LogException(e);
+                ShowCover();
+            }
+        }
+
+        /// <summary>Starts the PV after a positive offset has elapsed.</summary>
+        private async UniTaskVoid StartWaitingVideoAsync(int presentationVersion)
+        {
+            try
+            {
+                if (!_videoPlayer.IsPrepared)
+                {
+                    return;
+                }
+
+                await _videoPlayer.SeekAsync(GetPvTime());
+                if (presentationVersion != _presentationVersion ||
+                    !_timeProvider.IsStart ||
+                    !_videoPlayer.IsPrepared)
+                {
+                    return;
+                }
+
+                _videoPlayer.Play();
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception e)
             {
@@ -328,6 +422,7 @@ namespace MajdataViewX.Managers
 
         public void Show()
         {
+            ++_presentationVersion;
             if (HasVideo)
             {
                 ShowVideo();
@@ -364,8 +459,10 @@ namespace MajdataViewX.Managers
 
         public void ResetState()
         {
-            if (_videoPlayer.IsPlaying)
-                _videoPlayer.Pause();
+            ++_presentationVersion;
+            _waitingForPvOffset = false;
+
+            _videoPlayer.Pause();
 
             ShowCover();
             SetBackgroundMaterial(circledBgMaterial);
