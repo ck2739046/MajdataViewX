@@ -4,6 +4,7 @@ using MajdataViewX.Notes.NoteDatas;
 using MajdataViewX.Notes.SlideUtils;
 using MajdataViewX.Types.Enums;
 using MajdataViewX.Types.Input;
+using MajdataViewX.Types.Notes;
 using MajdataViewX.Utils;
 using MajdataViewX.Utils.Extensions;
 using Cimai;
@@ -931,6 +932,14 @@ namespace MajdataViewX.Managers
         }
 
 
+        /// <summary>
+        /// 按恢复播放位置重置音符状态。
+        /// <para>
+        /// 起点在 <paramref name="ignore"/> 之前的瞬时音符直接标记结束；
+        /// hold / touch-hold / slide 只有整条已经结束才标记结束，
+        /// 跨越 ignore 的会复位并恢复到中间状态继续播放。
+        /// </para>
+        /// </summary>
         public void ResetLoadedNote(double ignore)
         {
             //重置一下sensor/button index
@@ -948,18 +957,32 @@ namespace MajdataViewX.Managers
             for (var i = 0; i < holds.Length; i++)
             {
                 ref var hold = ref holds.ElementRef(i);
-                if (hold.time < ignore)
+                if (IsHoldFinished(hold, ignore))
                 {
                     hold.isEnd = true;
                     MajBurst.InputData.NextTapHold(hold.Key);
                 }
-                else hold.Reset();
+                else
+                {
+                    var previous = hold;
+                    hold.Reset();
+                    if (hold.time < ignore)
+                        ResumeHold(ref hold, in previous);
+                }
             }
             for (var i = 0; i < slides.Length; i++)
             {
                 ref var slide = ref slides.ElementRef(i);
-                if (slide.shootTime < ignore) slide.isEnd = true;
-                else slide.Reset();
+                if (IsSlideFinished(slide, ignore))
+                {
+                    slide.isEnd = true;
+                }
+                else
+                {
+                    slide.Reset();
+                    if (slide.shootTime < ignore)
+                        ResumeSlide(ref slide, ignore);
+                }
             }
             for (var i = 0; i < touches.Length; i++)
             {
@@ -974,13 +997,154 @@ namespace MajdataViewX.Managers
             for (var i = 0; i < touchHolds.Length; i++)
             {
                 ref var th = ref touchHolds.ElementRef(i);
-                if (th.time < ignore)
+                if (IsTouchHoldFinished(th, ignore))
                 {
                     th.isEnd = true;
                     MajBurst.InputData.NextTouch(th.sensor);
                 }
-                else th.Reset();
+                else
+                {
+                    var previous = th;
+                    th.Reset();
+                    if (th.time < ignore)
+                        ResumeTouchHold(ref th, in previous);
+                }
             }
+        }
+
+        private static bool IsHoldFinished(in HoldData hold, double ignore) =>
+            NoteHelper.IsSustainedNoteFinished(hold.time, hold.LastFor, ignore);
+
+        private static bool IsSlideFinished(in SlideData slide, double ignore) =>
+            NoteHelper.IsSustainedNoteFinished(slide.shootTime, slide.LastFor, ignore);
+
+        private static bool IsTouchHoldFinished(in TouchHoldData th, double ignore) =>
+            NoteHelper.IsSustainedNoteFinished(th.time, th.LastFor, ignore);
+
+        /// <summary>
+        /// 把已经开始的 hold 恢复为“头已判定、继续跟踪”的状态。
+        /// 暂停前头判已经发生（Random / 手动判定）时保留实际判定，
+        /// 避免恢复瞬间把 Miss 或随机结果覆盖成 CP；
+        /// 从中间位置直接起播（如 seek 到 hold 中间）时头部按自动完成处理。
+        /// 这样 AutoplayUpdate 不会在恢复瞬间重放头音/特效，尾部仍按 LastFor 正常结算。
+        /// </summary>
+        private static void ResumeHold(ref HoldData hold, in HoldData previous)
+        {
+            if (previous.isHeadJudged)
+            {
+                hold.isHeadJudged = true;
+                hold.judgeGrade = previous.judgeGrade;
+                hold.headDiff = previous.headDiff;
+                hold.isHolding = previous.isHolding;
+                hold.holdPercent = previous.holdPercent;
+                hold.playerIdleTimeSec = previous.playerIdleTimeSec;
+                hold.lastReleaseTimeSec = previous.lastReleaseTimeSec;
+                return;
+            }
+
+            hold.isHeadJudged = true;
+            hold.judgeGrade = JudgeGrade.LateCritical;
+            hold.headDiff = 0f;
+            hold.isHolding = true;
+            hold.lastReleaseTimeSec = 0f;
+        }
+
+        /// <summary>
+        /// 把已经开始的 touch-hold 恢复为“头已判定、继续跟踪”的状态，头判保留规则同 <see cref="ResumeHold"/>。
+        /// </summary>
+        private static void ResumeTouchHold(ref TouchHoldData th, in TouchHoldData previous)
+        {
+            if (previous.isHeadJudged)
+            {
+                th.isHeadJudged = true;
+                th.judgeGrade = previous.judgeGrade;
+                th.headDiff = previous.headDiff;
+                th.holdPercent = previous.holdPercent;
+                th.playerIdleTimeSec = previous.playerIdleTimeSec;
+                th.lastReleaseTimeSec = previous.lastReleaseTimeSec;
+                // 自动播放没有真实输入：续播/回溯到 touch-hold 中间时一律视为仍被按住。
+                // 否则从“已经转完外圈后”往回拖再播放，会沿用结束时的 isHolding=false，
+                // 外圈进度条变成未按住的灰色状态。
+                th.isHolding = !NoteHelper.IsSimulated || previous.isHolding;
+                return;
+            }
+
+            th.isHeadJudged = true;
+            th.judgeGrade = JudgeGrade.LateCritical;
+            th.headDiff = 0f;
+            th.isHolding = true;
+            th.lastReleaseTimeSec = 0f;
+            // Reset() 不还原边框贴图，恢复时按“正在按住”重新取缓存值
+            th.borderSprite = th._borderOnSpriteCache;
+        }
+
+        /// <summary>
+        /// 把已经开始的 slide 恢复到中间状态：
+        /// 星星进度、已消除的箭头和判定区游标都按 <paramref name="ignore"/> 反推，
+        /// 避免恢复后的第一帧整条路径重新出现，也避免重放 slide 起始音效。
+        /// </summary>
+        private static unsafe void ResumeSlide(ref SlideData slide, double ignore)
+        {
+            var lastFor = math.max(slide.LastFor, 0.001f);
+            var process = math.saturate((float)((ignore - slide.shootTime) / lastFor));
+            slide.process = process;
+
+            var idxLast = slide.slideArrowsCount - 1;
+            if (slide.isWifi)
+            {
+                slide.processIdx = math.max((int)(process * (slide.slideArrowsCount - 1)), 1);
+            }
+            else
+            {
+                var distance = process * slide.slideArrows[idxLast].L;
+                var processIdx = 1;
+                while (processIdx < idxLast && slide.slideArrows[processIdx].L < distance)
+                    processIdx++;
+                slide.processIdx = processIdx;
+            }
+
+            // 起始音效在暂停前已经播放过，恢复时不再重放
+            slide.isSoundPlayed = true;
+
+            // Reset() 不负责这两个与判定窗口相关的静态值，恢复到中间状态时按 Init() 的算法重算
+            slide.lastStayTime = slide.LastFor * slide.Const;
+            slide.judgeTiming = slide.shootTime + slide.LastFor * (1f - slide.Const);
+
+            // 模拟模式按“星星已经走过的判定区都算通过”恢复；
+            // Enable/Random 下 AutoplayUpdate 不消费这些游标，只影响渲染的箭头消除。
+            var center = ResolveSlideJudgeProgress(slide.judgeQueue, slide.judgeQueueCount, slide.processIdx);
+            slide.judgeCurrent = center.Current;
+            slide.eaten = center.Eaten;
+
+            if (!slide.isWifi)
+                return;
+            slide.judgeL_Current = ResolveSlideJudgeProgress(slide.judgeQueueL, slide.judgeQueueLCount, slide.processIdx).Current;
+            slide.judgeR_Current = ResolveSlideJudgeProgress(slide.judgeQueueR, slide.judgeQueueRCount, slide.processIdx).Current;
+        }
+
+        /// <summary>
+        /// 按当前星星箭头进度反推判定区游标与已消除箭头数。
+        /// 与 <see cref="SlideUpdateJob.AutoplayUpdate"/> 的非平滑推进规则保持一致。
+        /// </summary>
+        private static unsafe (int Current, int Eaten) ResolveSlideJudgeProgress(SlideArea* queue, int count, int processIdx)
+        {
+            var current = 0;
+            var eaten = 0;
+            while (current < count)
+            {
+                var area = queue[current];
+                if (processIdx > area.ArrowProgressFinish)
+                {
+                    eaten = area.ArrowProgressFinish;
+                    current++;
+                    continue;
+                }
+
+                if (processIdx > area.ArrowProgressPush)
+                    eaten = area.ArrowProgressPush;
+                break;
+            }
+            return (current, eaten);
         }
 
         public void ResetLoadedPlay(double ignore)

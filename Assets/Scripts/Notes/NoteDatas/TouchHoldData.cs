@@ -109,6 +109,7 @@ namespace MajdataViewX.Notes.NoteDatas
             holdPercent = default;
             playerIdleTimeSec = default;
             lastReleaseTimeSec = float.PositiveInfinity;
+            borderSprite = _borderOnSpriteCache;
         }
         public readonly bool IsFoldable(TouchHoldData other) =>
             time == other.time &&

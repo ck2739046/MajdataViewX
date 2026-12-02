@@ -172,6 +172,14 @@ namespace MajdataViewX.Managers
             totalDXScore = NoteSum * 3;
         }
 
+        /// <summary>
+        /// 统计并上报 <paramref name="ignore"/> 之前已经结束的音符。
+        /// <para>
+        /// 持续型音符（hold / touch-hold / slide）若跨越 ignore 仍未结束，则不能提前计为完成：
+        /// 它们会由 <see cref="NoteManager.ResetLoadedNote"/> 恢复到中间状态继续播放，
+        /// 结束时再通过 <see cref="ReportResult"/> 正常计数。
+        /// </para>
+        /// </summary>
         public void CountIgnoreNoteCountAsync(SimaiChart data, double ignore)
         {
             foreach (var timing in data.Timings)
@@ -179,8 +187,7 @@ namespace MajdataViewX.Managers
                 if (timing.Time >= ignore) continue;
                 foreach (var note in data.Notes.Slice((int)timing.NotesFirst, (int)timing.NotesCount))
                 {
-                    if (note.Type is SimaiNoteType.SLIDE && 
-                        timing.Time + note.SlideShootDelay >= ignore)
+                    if (!IsNoteFinishedBefore(timing.Time, note, ignore))
                         continue;
                     if (!note.IsBreak)
                     {
@@ -225,6 +232,30 @@ namespace MajdataViewX.Managers
                     UpdateFastLateCount(judge);
                 }
             }
+        }
+
+        /// <summary>
+        /// 判断 note 在 <paramref name="ignore"/> 时刻是否已经完整结束。
+        /// 只有完整结束的持续型音符才允许在跳过区间内被提前计数。
+        /// </summary>
+        /// <param name="timing">音符起始时间（谱面时间，秒）。</param>
+        /// <param name="note">谱面音符。</param>
+        /// <param name="ignore">恢复播放位置（谱面时间，秒）。</param>
+        private static bool IsNoteFinishedBefore(double timing, in SimaiNote note, double ignore)
+        {
+            if (timing >= ignore)
+                return false;
+
+            // 与 NoteManager.Loader 中保存/比较的 float 时间保持同一精度，
+            // 否则边界附近会出现“Loader 判未结束、计数判已结束”的双计/漏计。
+            return note.Type switch
+            {
+                SimaiNoteType.SLIDE => NoteHelper.IsSustainedNoteFinished(
+                    (float)(timing + note.SlideShootDelay), (float)note.Duration, ignore),
+                SimaiNoteType.HOLD or SimaiNoteType.TOUCHHOLD => NoteHelper.IsSustainedNoteFinished(
+                    (float)timing, (float)note.Duration, ignore),
+                _ => true,
+            };
         }
 
         public void ProcessReportRequests()

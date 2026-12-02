@@ -33,6 +33,15 @@ namespace MajdataViewX.Notes
         public static bool IsSimulated => Settings.AutoPlayMode is
             AutoPlayMode.DJAutoSensor or AutoPlayMode.DJAutoButton or AutoPlayMode.Disable;
 
+        /// <summary>
+        /// 持续型音符（hold / touch-hold / slide）在恢复点前是否已完整结束。
+        /// 统一用 float 运算，与 NoteManager 中保存的时间字段精度一致，
+        /// 避免 ResetLoadedNote 与 ObjectCounter 在边界上得出不同结论。
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static bool IsSustainedNoteFinished(float startTime, float lastFor, double ignore) =>
+            startTime + lastFor <= ignore;
+
         // ---- Judgment constants ----
         public const float TAP_JUDGE_SEG_1ST_PERFECT_MSEC = 1 * FRAME_LENGTH_MSEC;
         public const float TAP_JUDGE_SEG_2ND_PERFECT_MSEC = 2 * FRAME_LENGTH_MSEC;
