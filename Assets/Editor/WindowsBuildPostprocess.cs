@@ -9,13 +9,19 @@ using UnityEngine;
 namespace MajdataViewX.Editor
 {
     /// <summary>
-    /// Windows 构建完成后：先删掉播放器用不到的 ARM64 插件目录，再把整个产物目录复制到本机配置的目录。
+    /// Windows 构建完成后：先删掉播放器用不到的 ARM64 插件目录，再把产物目录（不含 IL2CPP 备份目录）复制到本机配置的目录。
     /// 复制失败只在控制台和弹窗里提示，不会影响构建本身的结果。
     /// </summary>
     internal static class WindowsBuildPostprocess
     {
         /// <summary>发布目录配置文件，相对项目根目录；UserSettings 已被 .gitignore 忽略。</summary>
         private const string PublishDirectorySettingsFile = "UserSettings/BuildPublishTarget.txt";
+
+        /// <summary>
+        /// Unity 在 IL2CPP 构建时生成的备份目录后缀（完整名字形如「产品名_BackUpThisFolder_ButDontShipItWithYourGame」），
+        /// 只用于排查构建问题，不随构建产物复制到发布目录。
+        /// </summary>
+        private const string Il2CppBackupDirectorySuffix = "_BackUpThisFolder_ButDontShipItWithYourGame";
 
         /// <summary>构建完成后执行清理与复制。</summary>
         /// <param name="target">本次构建的目标平台。</param>
@@ -160,7 +166,7 @@ namespace MajdataViewX.Editor
             }
         }
 
-        /// <summary>递归复制源目录下的全部文件。</summary>
+        /// <summary>递归复制源目录下的全部文件，跳过 Unity 的 IL2CPP 备份目录。</summary>
         private static void CopyDirectory(string sourceDirectory, string destinationDirectory)
         {
             Directory.CreateDirectory(destinationDirectory);
@@ -171,8 +177,22 @@ namespace MajdataViewX.Editor
 
             foreach (var childDirectory in Directory.EnumerateDirectories(sourceDirectory))
             {
-                CopyDirectory(childDirectory, Path.Combine(destinationDirectory, Path.GetFileName(childDirectory)));
+                var childName = Path.GetFileName(childDirectory);
+                if (IsIl2CppBackupDirectory(childName))
+                {
+                    // 备份目录体积大且与运行无关，不复制到发布目录
+                    Debug.Log($"[WindowsBuildPostprocess] 跳过 IL2CPP 备份目录：{childDirectory}");
+                    continue;
+                }
+
+                CopyDirectory(childDirectory, Path.Combine(destinationDirectory, childName));
             }
+        }
+
+        /// <summary>判断目录名是否是 Unity IL2CPP 生成的备份目录。</summary>
+        private static bool IsIl2CppBackupDirectory(string directoryName)
+        {
+            return directoryName.EndsWith(Il2CppBackupDirectorySuffix, StringComparison.OrdinalIgnoreCase);
         }
     }
 }
