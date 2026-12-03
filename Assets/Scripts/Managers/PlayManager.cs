@@ -90,8 +90,9 @@ namespace MajdataViewX.Managers
             while (State is ViewStatus.Busy)
                 await UniTask.Yield();
 
+            // 换曲后背景会重建：按“回封面”的方式停，不先闪一下暂停帧。
             if (State is ViewStatus.Playing)
-                await PauseAsync();
+                await PauseCoreAsync(showPausedPvFrame: false);
             
             State = ViewStatus.Busy;
 
@@ -115,6 +116,9 @@ namespace MajdataViewX.Managers
                 {
                     _bgManager.HasCover = false;
                 }
+
+                // 换曲后先回到封面：上一首的暂停帧不能留在屏幕上；有 PV 时预载完成后再由视频层接管。
+                _bgManager.EndPausePresentation();
 
                 //video
                 if (pvPath is not null && File.Exists(pvPath))
@@ -338,7 +342,16 @@ namespace MajdataViewX.Managers
             }
         }
 
-        public async UniTask<bool> PauseAsync()
+        public UniTask<bool> PauseAsync() => PauseCoreAsync(showPausedPvFrame: true);
+
+        /// <summary>
+        /// 停止播放的共用实现。
+        /// </summary>
+        /// <param name="showPausedPvFrame">
+        /// true 表示按暂停呈现（有 PV 时停在暂停帧）；换曲/卸载传 false，直接回封面，
+        /// 避免先发起一次马上就会被丢弃的暂停帧定位。
+        /// </param>
+        private async UniTask<bool> PauseCoreAsync(bool showPausedPvFrame)
         {
             while (State is ViewStatus.Busy)
                 await UniTask.Yield();
@@ -356,7 +369,15 @@ namespace MajdataViewX.Managers
 
                 _timeProvider.ResetState();
                 _audioManager.ResetState();
-                _bgManager.ResetState();
+                if (showPausedPvFrame)
+                {
+                    _bgManager.ResetState();
+                }
+                else
+                {
+                    _bgManager.ResetStateToCover();
+                }
+
                 _effectManager.ResetState();
                 _allPerfectManager.ResetState();
 
@@ -378,7 +399,7 @@ namespace MajdataViewX.Managers
 
             if (State is ViewStatus.Playing or ViewStatus.Paused)
             {
-                if (!await PauseAsync()) return false;
+                if (!await PauseCoreAsync(showPausedPvFrame: false)) return false;
             }
 
             State = ViewStatus.Busy;
@@ -390,6 +411,8 @@ namespace MajdataViewX.Managers
                 _chart = null;
                 _currentOffset = 0;
                 _bgManager.PvOffset = 0f;
+                // 卸载后不再保留暂停帧，回到封面。
+                _bgManager.EndPausePresentation();
 
                 _objectCounter.ResetLoaded();
 
