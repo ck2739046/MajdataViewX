@@ -100,8 +100,9 @@ namespace MajdataViewX.Managers
             {
                 await UniTask.SwitchToMainThread();
 
-                // 换曲时先清掉上一首的 PV 偏移，等下一次 Parse 再从 command 读取。
-                _bgManager.PvOffset = 0f;
+                // PV 偏移属于谱面（&pv_offset command），只由 ParseAsync 写入；媒体装载不能清它。
+                // 重载同一首歌时 Simai 可能先于 Files 到达，这里清零会让 offset 再也写不回来。
+                // 真正“没有谱面”的卸载路径见 UnloadAsync。
 
                 //audio
                 _audioManager.LoadTrack(audioPath);
@@ -410,6 +411,7 @@ namespace MajdataViewX.Managers
                 _chart?.Dispose();
                 _chart = null;
                 _currentOffset = 0;
+                // 卸载是唯一“不再有谱面”的时机，PV 偏移在这里复位；换曲/重载交给下一次 Parse。
                 _bgManager.PvOffset = 0f;
                 // 卸载后不再保留暂停帧，回到封面。
                 _bgManager.EndPausePresentation();
