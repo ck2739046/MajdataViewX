@@ -30,10 +30,6 @@ namespace MajdataViewX.Notes.NoteDatas
         public bool isEnd;
         public float2 centerPos;
 
-        public float wholeDuration;
-        public float moveDuration;
-        public float displayDuration;
-
         public float fanAlpha;
         public float maskProgress;
 
@@ -61,10 +57,6 @@ namespace MajdataViewX.Notes.NoteDatas
             groupId = -1;
             fanAlpha = 0;
             maskProgress = 0;
-
-            wholeDuration = 3.209385682f * math.pow(speed, -0.9549621752f);
-            moveDuration = 0.8f * wholeDuration;
-            displayDuration = 0.2f * wholeDuration;
 
             centerPos = MajPos.GetAreaPos(sensor);
 
