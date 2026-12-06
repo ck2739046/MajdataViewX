@@ -150,7 +150,9 @@ namespace MajdataViewX.Managers
             NoteHelper.NoteSettingsSS.Data = new NoteSettings()
             {
                 AutoPlayMode = _setting.AutoMode,
-                TapSpeed = (float)(107.25 / (71.4184491 * Mathf.Pow(_setting.TapSpeed + 0.9975f, -0.985558604f))),
+                // tap 像素速度：Option = round(100·x + 100)，360px 走 240000/Option ms，
+                // 即 150·(x+1) px/s；本工程 100px/单位，故内部速度为 1.5·(x+1) 单位/秒。
+                TapSpeed = 1.5f * (_setting.TapSpeed + 1f),
                 TouchSpeed = _setting.TouchSpeed,
                 LegacySlideLayer = _setting.LegacySlideLayer,
                 SmoothSlideAnime = _setting.SmoothSlideAnime,
