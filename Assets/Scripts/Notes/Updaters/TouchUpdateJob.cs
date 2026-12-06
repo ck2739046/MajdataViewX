@@ -64,19 +64,19 @@ namespace MajdataViewX.Notes.Updaters
                 ? TimeData.NoteTime - touch.time
                 : TimeData.FakeNoteTime - TimeData.GetPositionAtTime(touch.time);
             if (timing > 0) return;
-            var pow = -math.exp(8f * (timing * 0.43f / touch.moveDuration) - 0.85f) + 0.42f;
-            var fanDist = math.clamp(pow, 0f, 0.4f);
+            TouchSpeed.GetDurations(touch.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
+            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchFanStopDistance);
 
-            if (-timing > touch.wholeDuration)
+            if (-timing > wholeDuration)
             {
                 return;
             }
-            if (-timing < touch.wholeDuration && -timing >= touch.moveDuration)
+            if (-timing < wholeDuration && -timing >= moveDuration)
             {
-                touch.fanAlpha = 1 - math.saturate((-timing - touch.moveDuration) / touch.displayDuration);
-                fanDist = 0.4f;
+                touch.fanAlpha = 1 - math.saturate((-timing - moveDuration) / displayDuration);
+                fanDist = TouchSpeed.FanTravel;
             }
-            else if (-timing <= touch.moveDuration)
+            else if (-timing <= moveDuration)
             {
                 touch.fanAlpha = 1f;
             }
@@ -85,10 +85,10 @@ namespace MajdataViewX.Notes.Updaters
 
             var fanPositions = stackalloc float2[4]
             {
-                centerPos + new float2(0.226f + fanDist, 0),
-                centerPos + new float2(0, 0.226f + fanDist),
-                centerPos + new float2(-(0.226f + fanDist), 0),
-                centerPos + new float2(0, -(0.226f + fanDist)),
+                centerPos + new float2(TouchSpeed.TouchFanRestOffset + fanDist, 0),
+                centerPos + new float2(0, TouchSpeed.TouchFanRestOffset + fanDist),
+                centerPos + new float2(-(TouchSpeed.TouchFanRestOffset + fanDist), 0),
+                centerPos + new float2(0, -(TouchSpeed.TouchFanRestOffset + fanDist)),
             };
             for (int i = 0; i < 4; i++)
             {
@@ -149,10 +149,10 @@ namespace MajdataViewX.Notes.Updaters
             var timing = touch.isIgnoreSV
                 ? TimeData.NoteTime - touch.time
                 : TimeData.FakeNoteTime - TimeData.GetPositionAtTime(touch.time);
-            var pow = -math.exp(8f * (timing * 0.43f / touch.moveDuration) - 0.85f) + 0.42f;
-            var fanDist = math.clamp(pow, 0f, 0.4f);
+            TouchSpeed.GetDurations(touch.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
+            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchFanStopDistance);
 
-            if (-timing > touch.wholeDuration)
+            if (-timing > wholeDuration)
             {
                 return;
             }
@@ -163,12 +163,12 @@ namespace MajdataViewX.Notes.Updaters
                 MajBurst.MultTouchHandler.RegisterActive(touch.sensor);
             }
 
-            if (-timing < touch.wholeDuration && -timing >= touch.moveDuration)
+            if (-timing < wholeDuration && -timing >= moveDuration)
             {
-                touch.fanAlpha = 1 - math.saturate((-timing - touch.moveDuration) / touch.displayDuration);
-                fanDist = 0.4f;
+                touch.fanAlpha = 1 - math.saturate((-timing - moveDuration) / displayDuration);
+                fanDist = TouchSpeed.FanTravel;
             }
-            else if (-timing <= touch.moveDuration)
+            else if (-timing <= moveDuration)
             {
                 touch.fanAlpha = 1f;
             }
@@ -177,10 +177,10 @@ namespace MajdataViewX.Notes.Updaters
 
             var fanPositions = stackalloc float2[4]
             {
-                centerPos + new float2(0.226f + fanDist, 0),
-                centerPos + new float2(0, 0.226f + fanDist),
-                centerPos + new float2(-(0.226f + fanDist), 0),
-                centerPos + new float2(0, -(0.226f + fanDist)),
+                centerPos + new float2(TouchSpeed.TouchFanRestOffset + fanDist, 0),
+                centerPos + new float2(0, TouchSpeed.TouchFanRestOffset + fanDist),
+                centerPos + new float2(-(TouchSpeed.TouchFanRestOffset + fanDist), 0),
+                centerPos + new float2(0, -(TouchSpeed.TouchFanRestOffset + fanDist)),
             };
             for (var i = 0; i < 4; i++)
             {
@@ -227,7 +227,7 @@ namespace MajdataViewX.Notes.Updaters
                 };
             }
 
-            if (-timing < touch.wholeDuration &&
+            if (-timing < wholeDuration &&
                 MajBurst.MultTouchHandler.CanShowBorder(touch.sensor, out var sprite))
             {
                 var borderIdx = Interlocked.Increment(ref *TouchesWriteCountPtr) - 1;
