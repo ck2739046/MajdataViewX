@@ -63,4 +63,6 @@ Assets/Plugins/UniTask/
 /Assets/Editor/CompilationNotifier.cs.meta
 
 /.mimocode
-Record/
+
+files/
+aaa-build/
