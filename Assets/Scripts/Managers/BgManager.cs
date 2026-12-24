@@ -3,7 +3,6 @@
 
 using MajdataViewX.Utils;
 using System;
-using System.Threading;
 using Cysharp.Threading.Tasks;
 using MajdataPlay.FFmpeg;
 using UnityEngine;
@@ -50,28 +49,6 @@ namespace MajdataViewX.Managers
         private FFmpegVideoPlayer _videoPlayer = null!;
         private Func<double> _videoClock = null!;
         public bool FullScreenBg { get; set; }
-
-        private float _pvOffset;
-        private bool _waitingForPvOffset;
-        private int _presentationVersion;
-        /// <summary>暂停期间是否由 PV 帧接管背景。</summary>
-        private bool _showingPausedPvFrame;
-        /// <summary>
-        /// 暂停期间最近一次请求定位的 PV 帧号；null 表示还没定位过。
-        /// 编辑拖动播放位置或修改 PV 偏移后，Update 会在帧号变化时重新 seek。
-        /// </summary>
-        private long? _pausedFrameIndex;
-
-        /// <summary>PV 相对音频的偏移（秒）；正值让视频延后。</summary>
-        public float PvOffset
-        {
-            get => Volatile.Read(ref _pvOffset);
-            set
-            {
-                var normalized = float.IsNaN(value) || float.IsInfinity(value) ? 0f : value;
-                Volatile.Write(ref _pvOffset, normalized);
-            }
-        }
         private const float FULLSCREEN_SCALE_X = 1.777f;
         private const int VIDEO_LOAD_TIMEOUT_SECONDS = 15;
         /// <summary>Invalidates pending video loads so a newer background, or none, owns the display.</summary>
@@ -101,13 +78,10 @@ namespace MajdataViewX.Managers
             _videoPlayer = GetComponent<FFmpegVideoPlayer>();
             _videoPlayer.TextureChanged += OnVideoTextureChanged;
             _videoPlayer.ErrorReceived += OnVideoError;
-            _videoClock = GetPvTime;
+            _videoClock = () => _timeProvider.AudioTime;
 
             ShowCover();
         }
-
-        /// <summary>音频时间换算成 PV 时间；负值统一停在视频第 0 帧。</summary>
-        private double GetPvTime() => Math.Max(0d, _timeProvider.AudioTime - PvOffset);
 
         /// <summary>视频时钟：主线程每帧更新的 AudioTime，解码线程读它不会碰 Unity API。</summary>
 
@@ -118,35 +92,12 @@ namespace MajdataViewX.Managers
             var offline = Time.captureFramerate != 0;
             _videoPlayer.MediaClock = offline ? _videoClock : null;
 
-            if (_showingPausedPvFrame)
-            {
-                ShowPausedPvFrame(interruptPendingSeek: false);
-                return;
-            }
-
-            if (!_timeProvider.IsStart)
+            if (!_timeProvider.IsStart || _timeProvider.AudioTime < 0)
             {
                 return;
             }
 
-            if (_waitingForPvOffset)
-            {
-                if (_timeProvider.AudioTime <= PvOffset)
-                {
-                    return;
-                }
-
-                _waitingForPvOffset = false;
-                StartWaitingVideoAsync(_presentationVersion).Forget();
-                return;
-            }
-
-            if (_timeProvider.AudioTime < 0)
-            {
-                return;
-            }
-
-            var delta = (float)(_videoPlayer.TimeSeconds - GetPvTime());
+            var delta = (float)_videoPlayer.TimeSeconds - _timeProvider.AudioTime;
             // 录制时位置已由游戏时间推进，基准倍率是 1；闭环保留，用来吸收素材偏移与解码滞后。
             var speed = offline ? 1f : _timeProvider.CurrentSpeed;
             SetPlaybackRate(delta switch
@@ -184,29 +135,6 @@ namespace MajdataViewX.Managers
             _cover = TexLoader.LoadSprite(path);
         }
 
-        /// <summary>进入暂停帧展示；下一次定位从"未定位"状态开始。</summary>
-        private void EnterPausedPvFrame()
-        {
-            _showingPausedPvFrame = true;
-            _pausedFrameIndex = null;
-        }
-
-        /// <summary>结束暂停帧展示；播放、换曲或卸载后由正常的展示流程接管。</summary>
-        private void LeavePausedPvFrame()
-        {
-            _showingPausedPvFrame = false;
-            _pausedFrameIndex = null;
-        }
-
-        /// <summary>
-        /// 结束暂停帧展示并回到封面；换曲或卸载后由调用方决定何时再切回 PV。
-        /// </summary>
-        public void EndPausePresentation()
-        {
-            LeavePausedPvFrame();
-            ShowCover();
-        }
-
         private void DestroyLoadedCover()
         {
             if (_cover == null)
@@ -223,25 +151,10 @@ namespace MajdataViewX.Managers
             _cover = null;
         }
 
-        /// <summary>Brings the cover layer back with its Inspector layout and invalidates pending video loads.</summary>
         private void ShowCoverRenderer()
         {
-            ++_presentationVersion;
-            _waitingForPvOffset = false;
             ++_videoLoadVersion;
-            ShowCoverLayout();
-        }
-
-        /// <summary>暂停预载期间显示封面，但保留尚在进行的视频预载，好在完成后补上暂停帧。</summary>
-        private void ShowCoverRendererWhileVideoLoading()
-        {
-            ++_presentationVersion;
-            _waitingForPvOffset = false;
-            ShowCoverLayout();
-        }
-
-        private void ShowCoverLayout()
-        {
+            
             coverRenderer.enabled = true;
             videoRenderer.enabled = false;
 
@@ -253,19 +166,6 @@ namespace MajdataViewX.Managers
         private void ShowCover()
         {
             ShowCoverRenderer();
-            ShowCoverContent();
-        }
-
-        /// <summary>暂停预载期间显示封面，预载完成后由视频层补上暂停帧。</summary>
-        private void ShowCoverWhileVideoLoading()
-        {
-            ShowCoverRendererWhileVideoLoading();
-            ShowCoverContent();
-        }
-
-        private void ShowCoverContent()
-        {
-            SetBackgroundMaterial(circledBgMaterial);
             if (_cover == null || !HasCover)
             {
                 _jacketImage.texture = bgDummy.texture;
@@ -285,10 +185,6 @@ namespace MajdataViewX.Managers
 
         public void LoadVideo(string path)
         {
-            ++_presentationVersion;
-            _waitingForPvOffset = false;
-            // 新素材对应新的时间轴，旧暂停位置不再有效。
-            LeavePausedPvFrame();
             var loadVersion = _videoLoadVersion;
             LoadVideoAsync(path, loadVersion).Forget();
         }
@@ -311,15 +207,7 @@ namespace MajdataViewX.Managers
                 }
 
                 // The first frame exists now, so the video layer can take over from the cover.
-                // 预载期间已经暂停：直接定位到暂停帧，而不是停在预载出的第 0 帧。
-                if (_showingPausedPvFrame && CanShowPausedPvFrame)
-                {
-                    ShowPausedPvFrameOnVideo(interruptPendingSeek: false);
-                }
-                else
-                {
-                    ShowVideoRenderer();
-                }
+                ShowVideoRenderer();
             }
             catch (Exception e)
             {
@@ -361,13 +249,12 @@ namespace MajdataViewX.Managers
             }
 
             var loadVersion = _videoLoadVersion;
-            ShowVideoAsync(loadVersion, _presentationVersion).Forget();
+            ShowVideoAsync(loadVersion).Forget();
         }
 
-        /// <summary>Waits for the chart clock, then starts playback at the offset-adjusted position.</summary>
+        /// <summary>Waits for the chart clock and the prepared frame, then starts playback.</summary>
         /// <param name="loadVersion">The load generation captured when the video was shown.</param>
-        /// <param name="presentationVersion">The show generation; stale awaits must not touch the player.</param>
-        private async UniTaskVoid ShowVideoAsync(int loadVersion, int presentationVersion)
+        private async UniTaskVoid ShowVideoAsync(int loadVersion)
         {
             try
             {
@@ -377,176 +264,27 @@ namespace MajdataViewX.Managers
                     await _videoPlayer.PrepareAsync();
                 }
 
+                var token = this.GetCancellationTokenOnDestroy();
+                // AudioTime 在播放开始前是从共享内存读到的上一次播放的位置，不能拿它当本次起点去 seek；
+                // 必须等到本次播放真正开始（IsStart）并且已经进入曲子时间。
+                while (!_timeProvider.IsStart || _timeProvider.AudioTime <= 0)
+                {
+                    await UniTask.WaitForEndOfFrame(token);
+                }
+
                 // A failed load or a newer background owns the display now.
                 if (loadVersion != _videoLoadVersion || !_videoPlayer.IsPrepared)
                 {
                     return;
                 }
 
-                if (_showingPausedPvFrame)
-                {
-                    if (!CanShowPausedPvFrame)
-                    {
-                        ShowCover();
-                        return;
-                    }
-
-                    // 预载/补预载期间已经暂停：视频就绪后直接回到暂停帧，而不是开始播放。
-                    ShowPausedPvFrameOnVideo(interruptPendingSeek: false);
-                    return;
-                }
-
-                if (presentationVersion != _presentationVersion)
-                {
-                    return;
-                }
-
                 ShowVideoRenderer();
-
-                var token = this.GetCancellationTokenOnDestroy();
-                // AudioTime 在播放开始前是从共享内存读到的上一次播放的位置，不能拿它当本次起点去 seek；
-                // 必须等到本次播放真正开始（IsStart）。
-                while (!_timeProvider.IsStart)
-                {
-                    await UniTask.WaitForEndOfFrame(token);
-                    if (loadVersion != _videoLoadVersion ||
-                        presentationVersion != _presentationVersion)
-                    {
-                        return;
-                    }
-                }
-
-                if (_timeProvider.AudioTime <= PvOffset)
-                {
-                    // 正 offset 还没到：停在第 0 帧，交给 Update 在越过 offset 后启动。
-                    _waitingForPvOffset = true;
-                    _videoPlayer.Pause();
-                    await _videoPlayer.SeekAsync(0);
-                    return;
-                }
-
-                await _videoPlayer.SeekAsync(GetPvTime());
-                if (loadVersion != _videoLoadVersion ||
-                    presentationVersion != _presentationVersion ||
-                    !_timeProvider.IsStart)
-                {
-                    return;
-                }
-
+                await _videoPlayer.SeekAsync(_timeProvider.AudioTime);
                 _videoPlayer.Play();
             }
             catch (OperationCanceledException)
             {
                 // The scene was left before the chart clock or the seek finished.
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-                ShowCover();
-            }
-        }
-
-        /// <summary>Starts the PV after a positive offset has elapsed.</summary>
-        private async UniTaskVoid StartWaitingVideoAsync(int presentationVersion)
-        {
-            try
-            {
-                if (!_videoPlayer.IsPrepared)
-                {
-                    return;
-                }
-
-                await _videoPlayer.SeekAsync(GetPvTime());
-                if (presentationVersion != _presentationVersion ||
-                    !_timeProvider.IsStart ||
-                    !_videoPlayer.IsPrepared)
-                {
-                    return;
-                }
-
-                _videoPlayer.Play();
-            }
-            catch (OperationCanceledException)
-            {
-            }
-            catch (Exception e)
-            {
-                Debug.LogException(e);
-                ShowCover();
-            }
-        }
-        
-        /// <summary>暂停帧能否由 PV 呈现：有 PV 且播放器已预载、可 seek。</summary>
-        private bool CanShowPausedPvFrame =>
-            HasVideo && _videoPlayer.IsPrepared && _videoPlayer.IsSeekable;
-
-        /// <summary>
-        /// 暂停期间让 PV 跟随编辑器的播放位置与 PV 偏移：暂停中 TimeProvider 每帧从共享内存读
-        /// 播放头，导致 NoteTime 随拖动变化；这里用同一个 AudioTime 换算出目标帧并重新定位。
-        /// </summary>
-        /// <param name="interruptPendingSeek">
-        /// 为 false 时等上一次定位完成再追最新位置，避免拖动中连续取消导致一帧都出不来；
-        /// 暂停瞬间传 true，直接打断仍在进行的定位，立刻停在暂停帧上。
-        /// </param>
-        private void ShowPausedPvFrame(bool interruptPendingSeek)
-        {
-            if (!_showingPausedPvFrame || !CanShowPausedPvFrame)
-            {
-                return;
-            }
-
-            if (!interruptPendingSeek && _videoPlayer.State == VideoPlaybackState.Seeking)
-            {
-                return;
-            }
-
-            var target = GetPvTime();
-            if (double.IsNaN(target) || double.IsInfinity(target))
-            {
-                return;
-            }
-
-            var frameIndex = GetPvFrameIndex(target);
-            if (_pausedFrameIndex == frameIndex)
-            {
-                return;
-            }
-
-            _pausedFrameIndex = frameIndex;
-            SeekPausedFrameAsync(target).Forget();
-        }
-
-        /// <summary>切到视频层并停在暂停帧；只在暂停展示中使用。</summary>
-        private void ShowPausedPvFrameOnVideo(bool interruptPendingSeek)
-        {
-            ShowVideoRenderer();
-            ShowPausedPvFrame(interruptPendingSeek);
-        }
-
-        /// <summary>目标 PV 位置所属的视频帧号；帧率未知时按 60fps 处理。</summary>
-        private long GetPvFrameIndex(double pvTime)
-        {
-            var frameRate = _videoPlayer.FrameRate;
-            if (double.IsNaN(frameRate) || double.IsInfinity(frameRate) || frameRate <= 0)
-            {
-                frameRate = 60;
-            }
-
-            return (long)Math.Floor(pvTime * frameRate);
-        }
-
-        /// <summary>把暂停中的 PV 定位到给定位置；seek 完成后播放器保持暂停。</summary>
-        /// <param name="seconds">目标 PV 位置（秒）。</param>
-        private async UniTaskVoid SeekPausedFrameAsync(double seconds)
-        {
-            try
-            {
-                // 暂停时强制重定位、恢复播放或换曲会取消在途 seek，旧请求在这里以 OperationCanceledException 结束。
-                await _videoPlayer.SeekAsync(seconds);
-            }
-            catch (OperationCanceledException)
-            {
-                // 更新的暂停帧定位已经接手。
             }
             catch (Exception e)
             {
@@ -590,9 +328,6 @@ namespace MajdataViewX.Managers
 
         public void Show()
         {
-            ++_presentationVersion;
-            // 开始本轮播放后由播放同步接管，暂停帧不再随位置/偏移改写。
-            LeavePausedPvFrame();
             if (HasVideo)
             {
                 ShowVideo();
@@ -627,44 +362,13 @@ namespace MajdataViewX.Managers
             videoRenderer.material = material;
         }
 
-        /// <summary>
-        /// 停止播放并把背景停在暂停位置：有 PV 时显示当前播放位置对应的 PV 帧，否则回落到封面。
-        /// </summary>
-        public void ResetState() => ResetStateCore(showPausedPvFrame: true);
-
-        /// <summary>停止播放并回到封面；用于随后会重建背景的换曲/卸载，不再闪一下暂停帧。</summary>
-        public void ResetStateToCover() => ResetStateCore(showPausedPvFrame: false);
-
-        private void ResetStateCore(bool showPausedPvFrame)
+        public void ResetState()
         {
-            ++_presentationVersion;
-            _waitingForPvOffset = false;
-            if (showPausedPvFrame)
-            {
-                EnterPausedPvFrame();
-            }
-            else
-            {
-                LeavePausedPvFrame();
-            }
+            if (_videoPlayer.IsPlaying)
+                _videoPlayer.Pause();
 
-            _videoPlayer.Pause();
-
-            if (!showPausedPvFrame || !HasVideo)
-            {
-                ShowCover();
-            }
-            else if (CanShowPausedPvFrame)
-            {
-                // ShowVideoRenderer 按当前背景模式设置好缩放与材质，再定位到暂停帧。
-                // 这里不等在途的播放定位：暂停后应立即停在暂停帧上，旧定位由新的 seek 取消。
-                ShowPausedPvFrameOnVideo(interruptPendingSeek: true);
-            }
-            else
-            {
-                // 视频还在预载：先显示封面；预载完成后由视频层补上暂停帧。
-                ShowCoverWhileVideoLoading();
-            }
+            ShowCover();
+            SetBackgroundMaterial(circledBgMaterial);
 
             if (_songDetail != null)
             {

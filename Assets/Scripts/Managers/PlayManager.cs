@@ -8,10 +8,10 @@ using MajdataViewX.Types.MajSetting;
 using MajdataViewX.Types.Protocol;
 using Cimai;
 using System;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Threading;
+using MajdataViewX.Types.Enums;
 using UnityEngine;
 using static MajdataViewX.Base.MajCtx;
 
@@ -29,6 +29,7 @@ namespace MajdataViewX.Managers
 
         private static MajViewSetting _setting = new();
         private static float _currentOffset;
+        private static string? _currentTitle;
         private static SimaiChart? _chart;
 
         private SpriteRenderer _bgCover = null!;
@@ -68,15 +69,24 @@ namespace MajdataViewX.Managers
             {
                 TimeData = new(),
                 InputData = new(),
-                MultTouchHandler = new(),
                 GlobalRandom = new((uint)"MajdataX".GetHashCode()),
             };
             //MajBurst.TimeData.Init();
             MajBurst.InputData.Init();
-            MajBurst.MultTouchHandler.Init();
 
             _ = new InputManager();
 
+            // 默认渲染参数。收到 Options 之前 TapSpeed / TouchSpeed 不能是 0
+            // 不然 SeeOnlyUpdate 会尝试在前几帧绘制所有 note
+            NoteHelper.NoteSettingsSS.Data = new()
+            {
+                AutoPlayMode = AutoPlayMode.Enable,
+                TapSpeed = (float)(107.25 / (71.4184491 * Mathf.Pow(7.5f + 0.9975f, -0.985558604f))),
+                TouchSpeed = 7.5f,
+                LegacySlideLayer = false,
+                SmoothSlideAnime = false,
+                MineAutoSlide = true,
+            };
 
             SlideTableNeo.InitializeStandardSlideTable();
         }
@@ -90,19 +100,14 @@ namespace MajdataViewX.Managers
             while (State is ViewStatus.Busy)
                 await UniTask.Yield();
 
-            // 换曲后背景会重建：按“回封面”的方式停，不先闪一下暂停帧。
             if (State is ViewStatus.Playing)
-                await PauseCoreAsync(showPausedPvFrame: false);
+                await PauseAsync();
             
             State = ViewStatus.Busy;
 
             try
             {
                 await UniTask.SwitchToMainThread();
-
-                // PV 偏移属于谱面（&pv_offset command），只由 ParseAsync 写入；媒体装载不能清它。
-                // 重载同一首歌时 Simai 可能先于 Files 到达，这里清零会让 offset 再也写不回来。
-                // 真正“没有谱面”的卸载路径见 UnloadAsync。
 
                 //audio
                 _audioManager.LoadTrack(audioPath);
@@ -117,9 +122,6 @@ namespace MajdataViewX.Managers
                 {
                     _bgManager.HasCover = false;
                 }
-
-                // 换曲后先回到封面：上一首的暂停帧不能留在屏幕上；有 PV 时预载完成后再由视频层接管。
-                _bgManager.EndPausePresentation();
 
                 //video
                 if (pvPath is not null && File.Exists(pvPath))
@@ -150,9 +152,7 @@ namespace MajdataViewX.Managers
             NoteHelper.NoteSettingsSS.Data = new NoteSettings()
             {
                 AutoPlayMode = _setting.AutoMode,
-                // tap 像素速度：Option = round(100·x + 100)，360px 走 240000/Option ms，
-                // 即 150·(x+1) px/s；本工程 100px/单位，故内部速度为 1.5·(x+1) 单位/秒。
-                TapSpeed = 1.5f * (_setting.TapSpeed + 1f),
+                TapSpeed = (float)(107.25 / (71.4184491 * Mathf.Pow(_setting.TapSpeed + 0.9975f, -0.985558604f))),
                 TouchSpeed = _setting.TouchSpeed,
                 LegacySlideLayer = _setting.LegacySlideLayer,
                 SmoothSlideAnime = _setting.SmoothSlideAnime,
@@ -182,12 +182,8 @@ namespace MajdataViewX.Managers
             while (State is ViewStatus.Busy)
                 await UniTask.Yield();
 
-            Debug.Log("Start Parse");
             var previousState = State;
             State = ViewStatus.Busy;
-
-            var pvOffset = ReadPvOffset(chartText);
-            _bgManager.PvOffset = pvOffset;
 
             var source = Encoding.UTF8.GetBytes(chartText ?? string.Empty);
             SimaiChart chart;
@@ -202,6 +198,7 @@ namespace MajdataViewX.Managers
             _chart = chart;
 
             _currentOffset = offset;
+            _currentTitle = title;
             _timeProvider.SetOffset(offset);
             
             //answer
@@ -219,49 +216,6 @@ namespace MajdataViewX.Managers
 
             State = previousState;
             return true;
-        }
-
-        /// <summary>读取 content 里的 &amp;pv_offset command；Cimai 会忽略 command 行。</summary>
-        private static float ReadPvOffset(string? content)
-        {
-            if (string.IsNullOrEmpty(content) || content.IndexOf('&') < 0)
-            {
-                return 0f;
-            }
-
-            foreach (var line in content.Split('\n'))
-            {
-                var trimmed = line.Trim();
-                if (trimmed.Length == 0 || trimmed[0] != '&')
-                {
-                    continue;
-                }
-
-                var body = trimmed.Substring(1);
-                var separator = body.IndexOf('=');
-                if (separator <= 0)
-                {
-                    continue;
-                }
-
-                var key = body.Substring(0, separator).Trim();
-                if (!key.Equals("pv_offset", StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var value = body.Substring(separator + 1).Trim();
-                if (float.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
-                    !float.IsNaN(parsed) && !float.IsInfinity(parsed))
-                {
-                    return parsed;
-                }
-
-                Debug.LogWarning($"[PvOffset] Invalid pv_offset command: '{value}'");
-                return 0f;
-            }
-
-            return 0f;
         }
 
         public async UniTask<bool> PlayAsync(PlaybackMode playmode, double startAt, float speed)
@@ -292,7 +246,6 @@ namespace MajdataViewX.Managers
                 _noteManager.ResetState(); //reset DJAuto hands (PlayUpdateJob is still running when IsStart==false)
                 _noteManager.ResetLoadedNote(ignoreOffset);
                 _noteManager.ResetLoadedPlay(ignoreOffset);
-                MajBurst.MultTouchHandler.ResetMultTouchState();
 
                 switch (playmode)
                 {
@@ -319,7 +272,8 @@ namespace MajdataViewX.Managers
                         _allPerfectManager.enabled = true;
 
                         _bgManager.PlaySongDetail();
-                        _screenRecorder.StartRecording(recordPath,
+                        // 文件名直接用曲名，重名时覆盖上一份
+                        _screenRecorder.StartRecording(recordPath, _currentTitle,
                             _setting.OutputFps, _setting.ExportQuality,
                             () =>
                             {
@@ -345,16 +299,7 @@ namespace MajdataViewX.Managers
             }
         }
 
-        public UniTask<bool> PauseAsync() => PauseCoreAsync(showPausedPvFrame: true);
-
-        /// <summary>
-        /// 停止播放的共用实现。
-        /// </summary>
-        /// <param name="showPausedPvFrame">
-        /// true 表示按暂停呈现（有 PV 时停在暂停帧）；换曲/卸载传 false，直接回封面，
-        /// 避免先发起一次马上就会被丢弃的暂停帧定位。
-        /// </param>
-        private async UniTask<bool> PauseCoreAsync(bool showPausedPvFrame)
+        public async UniTask<bool> PauseAsync()
         {
             while (State is ViewStatus.Busy)
                 await UniTask.Yield();
@@ -372,15 +317,7 @@ namespace MajdataViewX.Managers
 
                 _timeProvider.ResetState();
                 _audioManager.ResetState();
-                if (showPausedPvFrame)
-                {
-                    _bgManager.ResetState();
-                }
-                else
-                {
-                    _bgManager.ResetStateToCover();
-                }
-
+                _bgManager.ResetState();
                 _effectManager.ResetState();
                 _allPerfectManager.ResetState();
 
@@ -402,7 +339,7 @@ namespace MajdataViewX.Managers
 
             if (State is ViewStatus.Playing or ViewStatus.Paused)
             {
-                if (!await PauseCoreAsync(showPausedPvFrame: false)) return false;
+                if (!await PauseAsync()) return false;
             }
 
             State = ViewStatus.Busy;
@@ -413,10 +350,7 @@ namespace MajdataViewX.Managers
                 _chart?.Dispose();
                 _chart = null;
                 _currentOffset = 0;
-                // 卸载是唯一“不再有谱面”的时机，PV 偏移在这里复位；换曲/重载交给下一次 Parse。
-                _bgManager.PvOffset = 0f;
-                // 卸载后不再保留暂停帧，回到封面。
-                _bgManager.EndPausePresentation();
+                _currentTitle = null;
 
                 _objectCounter.ResetLoaded();
 

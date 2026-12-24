@@ -15,6 +15,8 @@ namespace MajdataViewX.Notes.NoteDatas
         public float hspeed;
         public readonly float speed => NoteHelper.Settings.TouchSpeed * hspeed;
         public int sensorOrderIndex;
+        
+        public int aboveIndex;
 
         public bool isHanabi;
         public bool isEach;
@@ -25,9 +27,13 @@ namespace MajdataViewX.Notes.NoteDatas
 
         public bool isFolded;
 
-        public bool isAppeared;
+        public bool isAppearing;
         public bool isEnd;
         public float2 centerPos;
+
+        public float wholeDuration;
+        public float moveDuration;
+        public float displayDuration;
 
         public float fanAlpha;
 
@@ -47,6 +53,10 @@ namespace MajdataViewX.Notes.NoteDatas
             fanAlpha = 0;
 
             centerPos = MajPos.GetAreaPos(sensor);
+
+            wholeDuration = 3.209385682f * math.pow(math.abs(speed), -0.9549621752f);
+            displayDuration = 0.2f * wholeDuration;
+            moveDuration = 0.8f * wholeDuration;
 
             fanSprite = NoteSp.TOUCH;
             pointSprite = NoteSp.TOUCH_POINT;
@@ -79,7 +89,7 @@ namespace MajdataViewX.Notes.NoteDatas
 
         public void Reset()
         {
-            isAppeared = default;
+            isAppearing = default;
             isEnd = default;
 
             fanAlpha = default;

@@ -14,6 +14,7 @@ using Unity.Collections.LowLevel.Unsafe;
 using Unity.Jobs;
 using Unity.Mathematics;
 using static MajdataViewX.Base.MajBurst;
+using static MajdataViewX.Managers.SkinManager;
 
 namespace MajdataViewX.Notes.Updaters
 {
@@ -64,19 +65,19 @@ namespace MajdataViewX.Notes.Updaters
                 ? TimeData.NoteTime - touch.time
                 : TimeData.FakeNoteTime - TimeData.GetPositionAtTime(touch.time);
             if (timing > 0) return;
-            TouchSpeed.GetDurations(touch.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
-            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchFanStopDistance);
+            var pow = -math.exp(8f * (timing * 0.43f / touch.moveDuration) - 0.85f) + 0.42f;
+            var fanDist = math.clamp(pow, 0f, 0.4f);
 
-            if (-timing > wholeDuration)
+            if (-timing > touch.wholeDuration)
             {
                 return;
             }
-            if (-timing < wholeDuration && -timing >= moveDuration)
+            if (-timing < touch.wholeDuration && -timing >= touch.moveDuration)
             {
-                touch.fanAlpha = 1 - math.saturate((-timing - moveDuration) / displayDuration);
-                fanDist = TouchSpeed.FanTravel;
+                touch.fanAlpha = 1 - math.saturate((-timing - touch.moveDuration) / touch.displayDuration);
+                fanDist = 0.4f;
             }
-            else if (-timing <= moveDuration)
+            else if (-timing <= touch.moveDuration)
             {
                 touch.fanAlpha = 1f;
             }
@@ -85,10 +86,10 @@ namespace MajdataViewX.Notes.Updaters
 
             var fanPositions = stackalloc float2[4]
             {
-                centerPos + new float2(TouchSpeed.TouchFanRestOffset + fanDist, 0),
-                centerPos + new float2(0, TouchSpeed.TouchFanRestOffset + fanDist),
-                centerPos + new float2(-(TouchSpeed.TouchFanRestOffset + fanDist), 0),
-                centerPos + new float2(0, -(TouchSpeed.TouchFanRestOffset + fanDist)),
+                centerPos + new float2(0.226f + fanDist, 0),
+                centerPos + new float2(0, 0.226f + fanDist),
+                centerPos + new float2(-(0.226f + fanDist), 0),
+                centerPos + new float2(0, -(0.226f + fanDist)),
             };
             for (int i = 0; i < 4; i++)
             {
@@ -149,38 +150,77 @@ namespace MajdataViewX.Notes.Updaters
             var timing = touch.isIgnoreSV
                 ? TimeData.NoteTime - touch.time
                 : TimeData.FakeNoteTime - TimeData.GetPositionAtTime(touch.time);
-            TouchSpeed.GetDurations(touch.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
-            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchFanStopDistance);
+            var pow = -math.exp(8f * (timing * 0.43f / touch.moveDuration) - 0.85f) + 0.42f;
+            var fanDist = math.clamp(pow, 0f, 0.4f);
 
-            if (-timing > wholeDuration)
+            if (-timing > touch.wholeDuration)
             {
                 return;
             }
 
-            if (!touch.isAppeared)
+            touch.isAppearing = true;
+            
+            var centerPos = touch.centerPos;
+
+            var above1 = touch.aboveIndex;
+            if (above1 >= 0 && touches[above1].isAppearing)
             {
-                touch.isAppeared = true;
-                MajBurst.MultTouchHandler.RegisterActive(touch.sensor);
+                var above2 = touches[above1].aboveIndex;
+                if (above2 >= 0 && touches[above2].isAppearing)
+                {
+                    var above3 = touches[above2].aboveIndex;
+                    if (above3 >= 0 && touches[above3].isAppearing)
+                    {
+                    }
+                    else
+                    {
+                        var borderIdx = Interlocked.Increment(ref *TouchesWriteCountPtr) - 1;
+                        touchesRender[borderIdx] = new SimpleRenderData
+                        {
+                            pos = centerPos,
+                            angRad = 0,
+                            scale = new float2(1, 1),
+                            spriteId = GetSpriteId(touch, true),
+                            color = new float4(1, 1, 1, touch.fanAlpha),
+                            brightness = 1f,
+                            sort = sortTime << 2,
+                            foldedCount = foldedCount,
+                        };
+                    }
+                }
+                else
+                {
+                    var borderIdx = Interlocked.Increment(ref *TouchesWriteCountPtr) - 1;
+                    touchesRender[borderIdx] = new SimpleRenderData
+                    {
+                        pos = centerPos,
+                        angRad = 0,
+                        scale = new float2(1, 1),
+                        spriteId = GetSpriteId(touch, false),
+                        color = new float4(1, 1, 1, touch.fanAlpha),
+                        brightness = 1f,
+                        sort = sortTime << 2,
+                        foldedCount = foldedCount,
+                    };
+                }
             }
 
-            if (-timing < wholeDuration && -timing >= moveDuration)
+            if (-timing < touch.wholeDuration && -timing >= touch.moveDuration)
             {
-                touch.fanAlpha = 1 - math.saturate((-timing - moveDuration) / displayDuration);
-                fanDist = TouchSpeed.FanTravel;
+                touch.fanAlpha = 1 - math.saturate((-timing - touch.moveDuration) / touch.displayDuration);
+                fanDist = 0.4f;
             }
-            else if (-timing <= moveDuration)
+            else if (-timing <= touch.moveDuration)
             {
                 touch.fanAlpha = 1f;
             }
-
-            var centerPos = touch.centerPos;
-
+            
             var fanPositions = stackalloc float2[4]
             {
-                centerPos + new float2(TouchSpeed.TouchFanRestOffset + fanDist, 0),
-                centerPos + new float2(0, TouchSpeed.TouchFanRestOffset + fanDist),
-                centerPos + new float2(-(TouchSpeed.TouchFanRestOffset + fanDist), 0),
-                centerPos + new float2(0, -(TouchSpeed.TouchFanRestOffset + fanDist)),
+                centerPos + new float2(0.226f + fanDist, 0),
+                centerPos + new float2(0, 0.226f + fanDist),
+                centerPos + new float2(-(0.226f + fanDist), 0),
+                centerPos + new float2(0, -(0.226f + fanDist)),
             };
             for (var i = 0; i < 4; i++)
             {
@@ -227,27 +267,37 @@ namespace MajdataViewX.Notes.Updaters
                 };
             }
 
-            if (-timing < wholeDuration &&
-                MajBurst.MultTouchHandler.CanShowBorder(touch.sensor, out var sprite))
+            
+            
+            
+            static NoteSp GetSpriteId(in TouchData touch, bool isThree)
             {
-                var borderIdx = Interlocked.Increment(ref *TouchesWriteCountPtr) - 1;
-                touchesRender[borderIdx] = new SimpleRenderData
+                if (touch.isMine)
                 {
-                    pos = centerPos,
-                    angRad = 0,
-                    scale = new float2(1, 1),
-                    spriteId = sprite,
-                    color = new float4(1, 1, 1, touch.fanAlpha),
-                    brightness = 1f,
-                    sort = sortTime << 2,
-                    foldedCount = foldedCount,
-                };
+                    if (touch.isBreak)
+                    {
+                        return !isThree ? NoteSp.TOUCH_BORDER_BREAK_MINE_0 : NoteSp.TOUCH_BORDER_BREAK_MINE_1;
+                    }
+                    else
+                    {
+                        return !isThree ? NoteSp.TOUCH_BORDER_MINE_0 : NoteSp.TOUCH_BORDER_MINE_1;
+                    }
+                }
+                if (touch.isBreak)
+                {
+                    return !isThree ? NoteSp.TOUCH_BORDER_BREAK_0 : NoteSp.TOUCH_BORDER_BREAK_1;
+                }
+                if (touch.isEach)
+                {
+                    return !isThree ? NoteSp.TOUCH_BORDER_EACH_0 : NoteSp.TOUCH_BORDER_EACH_1;
+                }
+                return !isThree ? NoteSp.TOUCH_BORDER_0 : NoteSp.TOUCH_BORDER_1;
             }
         }
 
         /// <summary>
-        /// 向前回看紧挨着的折叠兄弟（CanBeFolded 保证同组 note 连续存放），
-        /// 得到本实例应当代表的叠加层数（含自身）。
+        /// 向前回看紧挨着的折叠兄弟（折叠标记打在 "/" 重复组的非末位成员上，
+        /// 折叠的兄弟总是紧挨在本实例之前），得到本实例应当代表的叠加层数（含自身）。
         /// </summary>
         /// <param name="ignoreEnd">
         /// 预览（SeeOnly）模式不按 isEnd 截断：加载后到播放前所有 note 的 isEnd 都还是 true，
@@ -383,12 +433,7 @@ namespace MajdataViewX.Notes.Updaters
             );
 
             InputData.NextTouch(touch.sensor);
-            MajBurst.MultTouchHandler.Unregister(touch.sensor);
-            if (touch.isAppeared)
-            {
-                touch.isAppeared = false;
-                MajBurst.MultTouchHandler.UnregisterActive(touch.sensor);
-            }
+            touch.isAppearing = false;
 
             if (touch.groupId != -1 && touch.judgeGrade != JudgeGrade.Miss)
             {

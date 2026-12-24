@@ -72,33 +72,33 @@ namespace MajdataViewX.Notes.Updaters
                 : TimeData.GetPositionAtTime(th.time + th.LastFor) - TimeData.GetPositionAtTime(th.time);
             if (timing > lastFor) return;
 
-            TouchSpeed.GetDurations(th.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
-            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchHoldFanStopDistance);
+            var pow = -math.exp(8f * (timing * 0.43f / th.moveDuration) - 0.85f) + 0.42f;
+            var fanDist = math.clamp(pow, 0f, 0.4f);
 
-            if (-timing > wholeDuration)
+            if (-timing > th.wholeDuration)
             {
                 return;
             }
-            else if (-timing <= wholeDuration && -timing > moveDuration)
+            else if (-timing <= th.wholeDuration && -timing > th.moveDuration)
             {
-                var fadeT = (-timing - moveDuration) / displayDuration;
+                var fadeT = (-timing - th.moveDuration) / th.displayDuration;
                 th.fanAlpha = math.saturate(1f - fadeT);
-                fanDist = TouchSpeed.FanTravel;
             }
-            else if (-timing <= moveDuration)
+            else if (-timing <= th.moveDuration)
             {
                 th.fanAlpha = 1f;
             }
 
-            if (timing >= 0)
-            {
+            if (timing < 0)
+                th.maskProgress = 0;
+            else
                 th.maskProgress = math.clamp(timing / lastFor, 0f, 1f);
-            }
+            
 
             var centerPos = th.centerPos;
             var color = new float4(1, 1, 1, th.fanAlpha);
 
-            var radius = TouchSpeed.TouchHoldFanRestOffset + fanDist;
+            var radius = 0.226f + fanDist;
             var c = math.SQRT2 / 2f;
             var fanPositions = stackalloc float2[4]
             {
@@ -173,8 +173,12 @@ namespace MajdataViewX.Notes.Updaters
                 ? th.LastFor
                 : TimeData.GetPositionAtTime(th.time + th.LastFor) - TimeData.GetPositionAtTime(th.time);
 
-            TouchSpeed.GetDurations(th.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
-            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchHoldFanStopDistance);
+            var wholeDuration = 3.209385682f * math.pow(th.speed, -0.9549621752f);
+            var moveDuration = 0.8f * wholeDuration;
+            var displayDuration = 0.2f * wholeDuration;
+
+            var pow = -math.exp(8f * (timing * 0.43f / moveDuration) - 0.85f) + 0.42f;
+            var fanDist = math.clamp(pow, 0f, 0.4f);
 
             if (-timing > wholeDuration)
             {
@@ -184,7 +188,6 @@ namespace MajdataViewX.Notes.Updaters
             {
                 var fadeT = (-timing - moveDuration) / displayDuration;
                 th.fanAlpha = math.saturate(1f - fadeT);
-                fanDist = TouchSpeed.FanTravel;
             }
             else if (-timing <= moveDuration)
             {
@@ -223,7 +226,7 @@ namespace MajdataViewX.Notes.Updaters
             var centerPos = th.centerPos;
             var color = new float4(1, 1, 1, th.fanAlpha);
 
-            var radius = TouchSpeed.TouchHoldFanRestOffset + fanDist;
+            var radius = 0.226f + fanDist;
             var c = math.SQRT2 / 2f;
             var fanPositions = stackalloc float2[4]
             {
@@ -277,8 +280,8 @@ namespace MajdataViewX.Notes.Updaters
         }
 
         /// <summary>
-        /// 向前回看紧挨着的折叠兄弟（CanBeFolded 保证同组 note 连续存放），
-        /// 得到本实例应当代表的叠加层数（含自身）。
+        /// 向前回看紧挨着的折叠兄弟（折叠标记打在 "/" 重复组的非末位成员上，
+        /// 折叠的兄弟总是紧挨在本实例之前），得到本实例应当代表的叠加层数（含自身）。
         /// </summary>
         /// <param name="ignoreEnd">
         /// 预览（SeeOnly）模式不按 isEnd 截断：加载后到播放前所有 note 的 isEnd 都还是 true，

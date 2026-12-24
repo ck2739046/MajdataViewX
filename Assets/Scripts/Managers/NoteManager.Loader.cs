@@ -4,14 +4,12 @@ using MajdataViewX.Notes.NoteDatas;
 using MajdataViewX.Notes.SlideUtils;
 using MajdataViewX.Types.Enums;
 using MajdataViewX.Types.Input;
-using MajdataViewX.Types.Notes;
 using MajdataViewX.Utils;
 using MajdataViewX.Utils.Extensions;
 using Cimai;
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Unity.Collections;
 using Unity.Collections.LowLevel.Unsafe;
@@ -29,12 +27,6 @@ namespace MajdataViewX.Managers
         private readonly int[] _buttonOrderIndex = new int[BUTTON_COUNT];
         private readonly int[] _sensorOrderIndex = new int[SENSOR_COUNT];
 
-        /// <summary>fireworks 排序键：触发时刻升序。</summary>
-        private struct FireworkEventTimeComparer : IComparer<FireworkEvent>
-        {
-            public int Compare(FireworkEvent a, FireworkEvent b) => a.time.CompareTo(b.time);
-        }
-
         private unsafe SlideArea* slideAreaPool;
         private unsafe SlidePose* slidePosePool;
         private int areaPoolIndex = 0;
@@ -42,7 +34,7 @@ namespace MajdataViewX.Managers
         private readonly List<SlideArea[]> loadedSlideAreaArrays = new();
         private readonly List<SlidePose[]> loadedSlidePoseArrays = new();
 
-        private readonly List<NoteRegister>[] loadedTouches = new List<NoteRegister>[SENSOR_COUNT];
+        private int[] loadedTouchIndexes = new int[SENSOR_COUNT];
 
         public unsafe void Load(SimaiChart chart)
         {
@@ -56,7 +48,6 @@ namespace MajdataViewX.Managers
             slides.Clear();
             touches.Clear();
             touchHolds.Clear();
-            fireworks.Clear();
             plays.Clear();
             _djAutoTouchInfosThisTiming.Clear();
             touchGroupTotalCounts.Clear();
@@ -75,10 +66,7 @@ namespace MajdataViewX.Managers
             if (slidePosePool != null)
                 UnsafeUtility.Free(slidePosePool, Allocator.Persistent);
             for (var i = 0; i < SENSOR_COUNT; i++)
-                if (loadedTouches[i] != null)
-                    loadedTouches[i].Clear();
-                else
-                    loadedTouches[i] = new();
+                loadedTouchIndexes[i] = -1;
 
 
             ConfigureRenderCapacity(chart);
@@ -91,9 +79,6 @@ namespace MajdataViewX.Managers
                     chart.Notes.Slice((int)timing.NotesFirst, (int)timing.NotesCount),
                     chart.SlideParts);
             }
-
-            // touchhold 的烟花在按住结束刻，可能晚于其后出现的 note，故需重排
-            fireworks.Sort(new FireworkEventTimeComparer());
 
 
 
@@ -159,11 +144,25 @@ namespace MajdataViewX.Managers
             plays.Sort(new DJAutoPlayStartTimeComparer());
             BindSkippableHitsBySwipe();
             BindPlayPatterns();
-
-            MajBurst.MultTouchHandler.Clear();
-            MajBurst.MultTouchHandler.Load(loadedTouches);
         }
 
+
+        /// <summary>
+        /// 单个 timing 的 note 数超过该值后，<see cref="LoadTiming"/> 的临时数组改用复用缓冲区：
+        /// Unity 主线程栈只有 1MB，两个 int[NotesCount] 直接 stackalloc 会在 ~15 万 note/timing 时
+        /// StackOverflow（.NET 捕获不了，player 里直接进程消失）。Load 是主线程同步串行的，复用字段安全。
+        /// </summary>
+        private const int LOAD_TIMING_STACKALLOC_LIMIT = 1024;
+
+        private int[] _startPositionsBuffer = Array.Empty<int>();
+        private int[] _loadedStarIndexBuffer = Array.Empty<int>();
+
+        private static int[] EnsureBuffer(ref int[] buffer, int capacity)
+        {
+            if (buffer.Length < capacity)
+                buffer = new int[capacity];
+            return buffer;
+        }
 
         /// <remarks>
         /// 本来isEach在isMine时应该被忽略，但实际上
@@ -176,10 +175,18 @@ namespace MajdataViewX.Managers
             var touchStartIdx = touches.Length;
             var touchHoldStartIdx = touchHolds.Length;
 
-            var startPositions = stackalloc int[(int)timing.NotesCount];
+            // fumen 把极多 note 塞进同一个 timing 时这里是栈溢出点，超过阈值就走堆上的复用缓冲区
+            var noteCapacity = checked((int)timing.NotesCount);
+            var useStack = noteCapacity <= LOAD_TIMING_STACKALLOC_LIMIT;
+            Span<int> startPositions = useStack
+                ? stackalloc int[noteCapacity]
+                : EnsureBuffer(ref _startPositionsBuffer, noteCapacity);
+            Span<int> loadedStarIndex = useStack
+                ? stackalloc int[noteCapacity]
+                : EnsureBuffer(ref _loadedStarIndexBuffer, noteCapacity);
+
             var nonMineCount = 0;
 
-            var loadedStarIndex = stackalloc int[(int)timing.NotesCount];
             var loadedStarCount = 0;
             var loadedSlideCount = stackalloc int[8];
             var loadedSlideLength = stackalloc float[8];
@@ -187,8 +194,6 @@ namespace MajdataViewX.Managers
 
             var eachLineIgnoreSV = false;
 
-            var lastSlideParts = ReadOnlySpan<SlidePart>.Empty;
-            var lastSlideStart = SimaiNotePos.BTN0;
             foreach (var note in notes)
             {
                 try
@@ -225,12 +230,8 @@ namespace MajdataViewX.Managers
                                 timing,
                                 note,
                                 parts,
-                                lastSlideParts,
-                                lastSlideStart,
                                 ref loadedSlideLength[note.StartPos.GetPosNum() - 1],
                                 ref loadedSlideTime[note.StartPos.GetPosNum() - 1]);
-                            lastSlideParts = parts;
-                            lastSlideStart = note.StartPos;
                             loadedSlideCount[note.StartPos.GetPosNum() - 1]++;
                             break;
                     }
@@ -502,10 +503,10 @@ namespace MajdataViewX.Managers
 
                 IsEnd = true
             };
-            // 重复 note 靠在一起，CanBeFolded 说明它与前一个同组：折掉上一个，只留最后一个不折叠
-            // （渲染时用回看得到的折叠层数还原 alpha）
-            if (note.CanBeFolded && taps.Length > 0)
-                taps.ElementRef(taps.Length - 1).IsFolded = true;
+            // CanBeFolded 打在"后一个 note 是它的 / 重复"的成员上（组内最后一个不会被标记，
+            // 新组的第一个也不会被上一组波及），所以折掉的是自己、由后一个重复 note 代表它；
+            // 渲染时用回看得到的折叠层数还原 alpha
+            tap.IsFolded = note.CanBeFolded;
             tap.Init();
             taps.Add(tap);
 
@@ -553,9 +554,8 @@ namespace MajdataViewX.Managers
 
                 isEnd = true
             };
-            // 重复 note 靠在一起，CanBeFolded 说明它与前一个同组：折掉上一个，只留最后一个不折叠
-            if (note.CanBeFolded && holds.Length > 0)
-                holds.ElementRef(holds.Length - 1).isFolded = true;
+            // CanBeFolded 表示后一个 note 是它的 / 重复：折掉自己，由后一个代表它
+            hold.isFolded = note.CanBeFolded;
             hold.Init();
             holds.Add(hold);
 
@@ -592,6 +592,9 @@ namespace MajdataViewX.Managers
                 sensor = sensor,
                 hspeed = timing.HSpeed,
                 sensorOrderIndex = _sensorOrderIndex[(int)sensor]++,
+                
+                // TODO: In this way, negative beats will BROKEN it
+                aboveIndex = loadedTouchIndexes[(int)sensor],
 
                 isHanabi = note.IsHanabi,
                 isEach = note.IsEach,
@@ -602,19 +605,11 @@ namespace MajdataViewX.Managers
 
                 isEnd = true
             };
-            // 重复 note 靠在一起，CanBeFolded 说明它与前一个同组：折掉上一个，只留最后一个不折叠
-            if (note.CanBeFolded && touches.Length > 0)
-                touches.ElementRef(touches.Length - 1).isFolded = true;
+            // CanBeFolded 表示后一个 note 是它的 / 重复：折掉自己，由后一个代表它
+            touch.isFolded = note.CanBeFolded;
+            loadedTouchIndexes[(int)sensor] = touches.Length;
             touch.Init();
             touches.Add(touch);
-            if (note.IsHanabi && !note.IsMine)
-                fireworks.Add(new FireworkEvent { time = touch.time, sensor = sensor });
-            loadedTouches[(int)sensor].Add(new()
-            {
-                IsEach = note.IsEach,
-                IsBreak = note.IsBreak,
-                IsMine = note.IsMine
-            });
 
             if (!note.IsMine &&
                 NoteHelper.Settings.AutoPlayMode is AutoPlayMode.DJAutoButton or AutoPlayMode.DJAutoSensor)
@@ -649,14 +644,10 @@ namespace MajdataViewX.Managers
 
                 isEnd = true
             };
-            // 重复 note 靠在一起，CanBeFolded 说明它与前一个同组：折掉上一个，只留最后一个不折叠
-            if (note.CanBeFolded && touchHolds.Length > 0)
-                touchHolds.ElementRef(touchHolds.Length - 1).isFolded = true;
+            // CanBeFolded 表示后一个 note 是它的 / 重复：折掉自己，由后一个代表它
+            th.isFolded = note.CanBeFolded;
             th.Init();
             touchHolds.Add(th);
-            if (note.IsHanabi && !note.IsMine)
-                // 烟花在按住结束刻触发，见 TouchHoldUpdateJob.AutoplayUpdate 的 EndNote 时机
-                fireworks.Add(new FireworkEvent { time = th.time + th.LastFor, sensor = sensor });
 
             if (!note.IsMine &&
                 NoteHelper.Settings.AutoPlayMode is AutoPlayMode.DJAutoButton or AutoPlayMode.DJAutoSensor)
@@ -673,8 +664,6 @@ namespace MajdataViewX.Managers
             in SimaiTiming timing,
             in SimaiNote note,
             ReadOnlySpan<SlidePart> parts,
-            ReadOnlySpan<SlidePart> lastParts,
-            SimaiNotePos lastStart,
             ref float loadedSlideLength,
             ref double loadedSlideTime)
         {
@@ -728,13 +717,14 @@ namespace MajdataViewX.Managers
 
                     isEnd = true
                 };
-                var duplicatedSlide = ApplySlideFolding(ref slide, note.StartPos, parts, lastStart, lastParts);
+                // CanBeFolded 表示后一个 note 是它的 / 重复：折掉自己，由后一个代表它
+                slide.isFolded = note.CanBeFolded;
                 slide.Init();
                 slides.Add(slide);
 
                 if (!note.IsMine &&
                     NoteHelper.Settings.AutoPlayMode is AutoPlayMode.DJAutoButton or AutoPlayMode.DJAutoSensor &&
-                    !duplicatedSlide) // slide跟别人一样就不用鸟
+                    !slide.isFolded) // 折叠掉的 slide 不判定也不渲染，不用派 play
                 {
                     // wifi 双手：发射两个 play(side -1/+1)，FindNext 按偏移后中点就近分配，无强制左绑左右绑右
                     plays.Add(new DJAutoPlayData(
@@ -844,13 +834,14 @@ namespace MajdataViewX.Managers
 
                     isEnd = true
                 };
-                var duplicatedSlide = ApplySlideFolding(ref slide, note.StartPos, parts, lastStart, lastParts);
+                // CanBeFolded 表示后一个 note 是它的 / 重复：折掉自己，由后一个代表它
+                slide.isFolded = note.CanBeFolded;
                 slide.Init();
                 slides.Add(slide);
 
                 if (!note.IsMine &&
                     NoteHelper.Settings.AutoPlayMode is AutoPlayMode.DJAutoButton or AutoPlayMode.DJAutoSensor &&
-                    !duplicatedSlide) // slide跟别人一样就不用鸟
+                    !slide.isFolded) // 折叠掉的 slide 不判定也不渲染，不用派 play
                 {
                     plays.Add(new DJAutoPlayData(
                         slides.Length - 1,
@@ -867,35 +858,6 @@ namespace MajdataViewX.Managers
 
             loadedSlideLength += metadata.SlideLength;
             loadedSlideTime += note.Duration;
-        }
-        /// <returns>与上一个 slide 重复（会被折叠掉）时为 true</returns>
-        private bool ApplySlideFolding(
-            ref SlideData slide,
-            SimaiNotePos start,
-            ReadOnlySpan<SlidePart> parts,
-            SimaiNotePos lastStart,
-            ReadOnlySpan<SlidePart> lastParts)
-        {
-            var matchesPrevious =
-                start == lastStart &&
-                SlidePartsEqual(lastParts, parts) &&
-                slides.Length > 0 &&
-                slides[^1].IsFoldablePropOnly(slide);
-
-            // 同组只保留最后一个不折叠，渲染时用回看得到的折叠层数还原 alpha
-            if (matchesPrevious)
-                slides.ElementRef(slides.Length - 1).isFolded = true;
-
-            return matchesPrevious;
-        }
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static bool SlidePartsEqual(ReadOnlySpan<SlidePart> left, ReadOnlySpan<SlidePart> right)
-        {
-            if (left.Length != right.Length) return false;
-            for (var i = 0; i < left.Length; i++)
-                if (left[i].Type != right[i].Type || left[i].End != right[i].End)
-                    return false;
-            return true;
         }
 
 
@@ -932,14 +894,6 @@ namespace MajdataViewX.Managers
         }
 
 
-        /// <summary>
-        /// 按恢复播放位置重置音符状态。
-        /// <para>
-        /// 起点在 <paramref name="ignore"/> 之前的瞬时音符直接标记结束；
-        /// hold / touch-hold / slide 只有整条已经结束才标记结束，
-        /// 跨越 ignore 的会复位并恢复到中间状态继续播放。
-        /// </para>
-        /// </summary>
         public void ResetLoadedNote(double ignore)
         {
             //重置一下sensor/button index
@@ -957,32 +911,18 @@ namespace MajdataViewX.Managers
             for (var i = 0; i < holds.Length; i++)
             {
                 ref var hold = ref holds.ElementRef(i);
-                if (IsHoldFinished(hold, ignore))
+                if (hold.time < ignore)
                 {
                     hold.isEnd = true;
                     MajBurst.InputData.NextTapHold(hold.Key);
                 }
-                else
-                {
-                    var previous = hold;
-                    hold.Reset();
-                    if (hold.time < ignore)
-                        ResumeHold(ref hold, in previous);
-                }
+                else hold.Reset();
             }
             for (var i = 0; i < slides.Length; i++)
             {
                 ref var slide = ref slides.ElementRef(i);
-                if (IsSlideFinished(slide, ignore))
-                {
-                    slide.isEnd = true;
-                }
-                else
-                {
-                    slide.Reset();
-                    if (slide.shootTime < ignore)
-                        ResumeSlide(ref slide, ignore);
-                }
+                if (slide.shootTime < ignore) slide.isEnd = true;
+                else slide.Reset();
             }
             for (var i = 0; i < touches.Length; i++)
             {
@@ -997,154 +937,13 @@ namespace MajdataViewX.Managers
             for (var i = 0; i < touchHolds.Length; i++)
             {
                 ref var th = ref touchHolds.ElementRef(i);
-                if (IsTouchHoldFinished(th, ignore))
+                if (th.time < ignore)
                 {
                     th.isEnd = true;
                     MajBurst.InputData.NextTouch(th.sensor);
                 }
-                else
-                {
-                    var previous = th;
-                    th.Reset();
-                    if (th.time < ignore)
-                        ResumeTouchHold(ref th, in previous);
-                }
+                else th.Reset();
             }
-        }
-
-        private static bool IsHoldFinished(in HoldData hold, double ignore) =>
-            NoteHelper.IsSustainedNoteFinished(hold.time, hold.LastFor, ignore);
-
-        private static bool IsSlideFinished(in SlideData slide, double ignore) =>
-            NoteHelper.IsSustainedNoteFinished(slide.shootTime, slide.LastFor, ignore);
-
-        private static bool IsTouchHoldFinished(in TouchHoldData th, double ignore) =>
-            NoteHelper.IsSustainedNoteFinished(th.time, th.LastFor, ignore);
-
-        /// <summary>
-        /// 把已经开始的 hold 恢复为“头已判定、继续跟踪”的状态。
-        /// 暂停前头判已经发生（Random / 手动判定）时保留实际判定，
-        /// 避免恢复瞬间把 Miss 或随机结果覆盖成 CP；
-        /// 从中间位置直接起播（如 seek 到 hold 中间）时头部按自动完成处理。
-        /// 这样 AutoplayUpdate 不会在恢复瞬间重放头音/特效，尾部仍按 LastFor 正常结算。
-        /// </summary>
-        private static void ResumeHold(ref HoldData hold, in HoldData previous)
-        {
-            if (previous.isHeadJudged)
-            {
-                hold.isHeadJudged = true;
-                hold.judgeGrade = previous.judgeGrade;
-                hold.headDiff = previous.headDiff;
-                hold.isHolding = previous.isHolding;
-                hold.holdPercent = previous.holdPercent;
-                hold.playerIdleTimeSec = previous.playerIdleTimeSec;
-                hold.lastReleaseTimeSec = previous.lastReleaseTimeSec;
-                return;
-            }
-
-            hold.isHeadJudged = true;
-            hold.judgeGrade = JudgeGrade.LateCritical;
-            hold.headDiff = 0f;
-            hold.isHolding = true;
-            hold.lastReleaseTimeSec = 0f;
-        }
-
-        /// <summary>
-        /// 把已经开始的 touch-hold 恢复为“头已判定、继续跟踪”的状态，头判保留规则同 <see cref="ResumeHold"/>。
-        /// </summary>
-        private static void ResumeTouchHold(ref TouchHoldData th, in TouchHoldData previous)
-        {
-            if (previous.isHeadJudged)
-            {
-                th.isHeadJudged = true;
-                th.judgeGrade = previous.judgeGrade;
-                th.headDiff = previous.headDiff;
-                th.holdPercent = previous.holdPercent;
-                th.playerIdleTimeSec = previous.playerIdleTimeSec;
-                th.lastReleaseTimeSec = previous.lastReleaseTimeSec;
-                // 自动播放没有真实输入：续播/回溯到 touch-hold 中间时一律视为仍被按住。
-                // 否则从“已经转完外圈后”往回拖再播放，会沿用结束时的 isHolding=false，
-                // 外圈进度条变成未按住的灰色状态。
-                th.isHolding = !NoteHelper.IsSimulated || previous.isHolding;
-                return;
-            }
-
-            th.isHeadJudged = true;
-            th.judgeGrade = JudgeGrade.LateCritical;
-            th.headDiff = 0f;
-            th.isHolding = true;
-            th.lastReleaseTimeSec = 0f;
-            // Reset() 不还原边框贴图，恢复时按“正在按住”重新取缓存值
-            th.borderSprite = th._borderOnSpriteCache;
-        }
-
-        /// <summary>
-        /// 把已经开始的 slide 恢复到中间状态：
-        /// 星星进度、已消除的箭头和判定区游标都按 <paramref name="ignore"/> 反推，
-        /// 避免恢复后的第一帧整条路径重新出现，也避免重放 slide 起始音效。
-        /// </summary>
-        private static unsafe void ResumeSlide(ref SlideData slide, double ignore)
-        {
-            var lastFor = math.max(slide.LastFor, 0.001f);
-            var process = math.saturate((float)((ignore - slide.shootTime) / lastFor));
-            slide.process = process;
-
-            var idxLast = slide.slideArrowsCount - 1;
-            if (slide.isWifi)
-            {
-                slide.processIdx = math.max((int)(process * (slide.slideArrowsCount - 1)), 1);
-            }
-            else
-            {
-                var distance = process * slide.slideArrows[idxLast].L;
-                var processIdx = 1;
-                while (processIdx < idxLast && slide.slideArrows[processIdx].L < distance)
-                    processIdx++;
-                slide.processIdx = processIdx;
-            }
-
-            // 起始音效在暂停前已经播放过，恢复时不再重放
-            slide.isSoundPlayed = true;
-
-            // Reset() 不负责这两个与判定窗口相关的静态值，恢复到中间状态时按 Init() 的算法重算
-            slide.lastStayTime = slide.LastFor * slide.Const;
-            slide.judgeTiming = slide.shootTime + slide.LastFor * (1f - slide.Const);
-
-            // 模拟模式按“星星已经走过的判定区都算通过”恢复；
-            // Enable/Random 下 AutoplayUpdate 不消费这些游标，只影响渲染的箭头消除。
-            var center = ResolveSlideJudgeProgress(slide.judgeQueue, slide.judgeQueueCount, slide.processIdx);
-            slide.judgeCurrent = center.Current;
-            slide.eaten = center.Eaten;
-
-            if (!slide.isWifi)
-                return;
-            slide.judgeL_Current = ResolveSlideJudgeProgress(slide.judgeQueueL, slide.judgeQueueLCount, slide.processIdx).Current;
-            slide.judgeR_Current = ResolveSlideJudgeProgress(slide.judgeQueueR, slide.judgeQueueRCount, slide.processIdx).Current;
-        }
-
-        /// <summary>
-        /// 按当前星星箭头进度反推判定区游标与已消除箭头数。
-        /// 与 <see cref="SlideUpdateJob.AutoplayUpdate"/> 的非平滑推进规则保持一致。
-        /// </summary>
-        private static unsafe (int Current, int Eaten) ResolveSlideJudgeProgress(SlideArea* queue, int count, int processIdx)
-        {
-            var current = 0;
-            var eaten = 0;
-            while (current < count)
-            {
-                var area = queue[current];
-                if (processIdx > area.ArrowProgressFinish)
-                {
-                    eaten = area.ArrowProgressFinish;
-                    current++;
-                    continue;
-                }
-
-                if (processIdx > area.ArrowProgressPush)
-                    eaten = area.ArrowProgressPush;
-                break;
-            }
-            return (current, eaten);
         }
 
         public void ResetLoadedPlay(double ignore)
