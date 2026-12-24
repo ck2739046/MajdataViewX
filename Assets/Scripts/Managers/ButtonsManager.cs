@@ -1,6 +1,5 @@
 ﻿using Fab.UITKDropdown;
 using UnityEngine;
-using UnityEngine.InputSystem;
 using UnityEngine.UIElements;
 using Button = UnityEngine.UIElements.Button;
 
@@ -19,6 +18,11 @@ namespace MajdataViewX.Managers
         private Dropdown _dropdown;
         private DropdownMenu _resolutionMenu;
 
+        // HachimiDX 354e111: View 端不向用户开放全屏/分辨率切换，避免误触改变窗口。
+        // UI Toolkit 迁移后控件仍随 UXML 加载，但这里统一隐藏且不绑定事件；
+        // 如需恢复，将其改为 true（ESC 全屏不在本次恢复范围内，当前不接回）。
+        private static bool ResolutionControlsEnabled => false;
+
         private const int DEFAULT_WIDTH = 512;
         private const int DEFAULT_HEIGHT = 512;
 
@@ -31,7 +35,7 @@ namespace MajdataViewX.Managers
             ("2560x1440", 2560, 1440),
             ("3840x2160", 3840, 2160),
         };
-        
+
         private void Awake()
         {
             _panelRenderer = GetComponent<PanelRenderer>();
@@ -55,17 +59,30 @@ namespace MajdataViewX.Managers
                 return;
             _uiVersion = version;
 
+            // HachimiDX 的 BtnToggleRateCounterVisibility 仍是 legacy uGUI；让 UI Toolkit
+            // 根节点不参与拾取，避免空的 UI Toolkit 面板拦截 legacy UI 的点击。
+            root.pickingMode = PickingMode.Ignore;
+
             _btnToggleFullscreen = root.Q<Button>("BtnToggleFullScreen");
-            _btnToggleFullscreen.clicked += ToggleFullscreen;
-            
             _btnShowDropdown = root.Q<Button>("BtnShowDropdown");
-            _btnShowDropdown.clickable.clickedWithEventInfo += OpenResolutionDropdown;
-            
             _ddResolutionArea = root.Q<VisualElement>("DdResolutionArea");
+
+            if (ResolutionControlsEnabled)
+            {
+                _btnToggleFullscreen.clicked += ToggleFullscreen;
+                _btnShowDropdown.clickable.clickedWithEventInfo += OpenResolutionDropdown;
+            }
+            else
+            {
+                _btnToggleFullscreen.style.display = DisplayStyle.None;
+                _btnShowDropdown.style.display = DisplayStyle.None;
+                _ddResolutionArea.style.display = DisplayStyle.None;
+            }
+
             _dropdown?.Close();
             _dropdown = new(root);
         }
-        
+
         private static DropdownMenu BuildResolutionMenu()
         {
             var menu = new DropdownMenu();
@@ -75,14 +92,6 @@ namespace MajdataViewX.Managers
             }
 
             return menu;
-        }
-
-        private void Update()
-        {
-            if (Keyboard.current != null && Keyboard.current.escapeKey.wasPressedThisFrame)
-            {
-                ToggleFullscreen();
-            }
         }
 
         private void ToggleFullscreen()

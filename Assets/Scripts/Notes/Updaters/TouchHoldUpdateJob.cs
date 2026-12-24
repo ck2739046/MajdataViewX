@@ -72,19 +72,20 @@ namespace MajdataViewX.Notes.Updaters
                 : TimeData.GetPositionAtTime(th.time + th.LastFor) - TimeData.GetPositionAtTime(th.time);
             if (timing > lastFor) return;
 
-            var pow = -math.exp(8f * (timing * 0.43f / th.moveDuration) - 0.85f) + 0.42f;
-            var fanDist = math.clamp(pow, 0f, 0.4f);
+            TouchSpeed.GetDurations(th.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
+            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchHoldFanStopDistance);
 
-            if (-timing > th.wholeDuration)
+            if (-timing > wholeDuration)
             {
                 return;
             }
-            else if (-timing <= th.wholeDuration && -timing > th.moveDuration)
+            else if (-timing <= wholeDuration && -timing > moveDuration)
             {
-                var fadeT = (-timing - th.moveDuration) / th.displayDuration;
+                var fadeT = (-timing - moveDuration) / displayDuration;
                 th.fanAlpha = math.saturate(1f - fadeT);
+                fanDist = TouchSpeed.FanTravel;
             }
-            else if (-timing <= th.moveDuration)
+            else if (-timing <= moveDuration)
             {
                 th.fanAlpha = 1f;
             }
@@ -98,7 +99,7 @@ namespace MajdataViewX.Notes.Updaters
             var centerPos = th.centerPos;
             var color = new float4(1, 1, 1, th.fanAlpha);
 
-            var radius = 0.226f + fanDist;
+            var radius = TouchSpeed.TouchHoldFanRestOffset + fanDist;
             var c = math.SQRT2 / 2f;
             var fanPositions = stackalloc float2[4]
             {
@@ -173,12 +174,8 @@ namespace MajdataViewX.Notes.Updaters
                 ? th.LastFor
                 : TimeData.GetPositionAtTime(th.time + th.LastFor) - TimeData.GetPositionAtTime(th.time);
 
-            var wholeDuration = 3.209385682f * math.pow(th.speed, -0.9549621752f);
-            var moveDuration = 0.8f * wholeDuration;
-            var displayDuration = 0.2f * wholeDuration;
-
-            var pow = -math.exp(8f * (timing * 0.43f / moveDuration) - 0.85f) + 0.42f;
-            var fanDist = math.clamp(pow, 0f, 0.4f);
+            TouchSpeed.GetDurations(th.speed, out var wholeDuration, out var moveDuration, out var displayDuration);
+            var fanDist = TouchMotion.FanDistance(timing, moveDuration, TouchSpeed.TouchHoldFanStopDistance);
 
             if (-timing > wholeDuration)
             {
@@ -188,6 +185,7 @@ namespace MajdataViewX.Notes.Updaters
             {
                 var fadeT = (-timing - moveDuration) / displayDuration;
                 th.fanAlpha = math.saturate(1f - fadeT);
+                fanDist = TouchSpeed.FanTravel;
             }
             else if (-timing <= moveDuration)
             {
@@ -226,7 +224,7 @@ namespace MajdataViewX.Notes.Updaters
             var centerPos = th.centerPos;
             var color = new float4(1, 1, 1, th.fanAlpha);
 
-            var radius = 0.226f + fanDist;
+            var radius = TouchSpeed.TouchHoldFanRestOffset + fanDist;
             var c = math.SQRT2 / 2f;
             var fanPositions = stackalloc float2[4]
             {

@@ -31,10 +31,6 @@ namespace MajdataViewX.Notes.NoteDatas
         public bool isEnd;
         public float2 centerPos;
 
-        public float wholeDuration;
-        public float moveDuration;
-        public float displayDuration;
-
         public float fanAlpha;
 
         public NoteSp fanSprite;
@@ -53,10 +49,6 @@ namespace MajdataViewX.Notes.NoteDatas
             fanAlpha = 0;
 
             centerPos = MajPos.GetAreaPos(sensor);
-
-            wholeDuration = 3.209385682f * math.pow(math.abs(speed), -0.9549621752f);
-            displayDuration = 0.2f * wholeDuration;
-            moveDuration = 0.8f * wholeDuration;
 
             fanSprite = NoteSp.TOUCH;
             pointSprite = NoteSp.TOUCH_POINT;
